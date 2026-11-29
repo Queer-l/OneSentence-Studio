@@ -2,6 +2,10 @@
 
 游戏策划可以输入一句描述，生成可离线打开的单文件 HTML 游戏。Electron 提供桌面界面，Java 负责生成和校验，玩法模板还会提供通关路线。
 
+项目范围包括单人原型生成、任务对话、预览诊断、游戏库和玩法插件。多人联机、云端同步、关卡编辑器和插件市场留待后续。
+
+项目仓库见 [OneSentence Studio](https://github.com/Queer-l/OneSentence-Studio)，架构、扩展契约及失败处理见 [系统设计文档](docs/DESIGN.docx)。Windows 发行包的启动和校验步骤见提交目录中的 `release/RELEASE.md`。
+
 ## 启动
 
 在本目录使用 PowerShell。需要 Node.js 22 或更新版本、JDK 21 或更新版本（带 javac）和 Maven 3.9。安装依赖时需要访问 npm 和 Maven 仓库。
@@ -49,6 +53,8 @@ mvn -f plugins/grid-maze/pom.xml package
 
 在「模板管理」中打开插件目录，将 `plugins/grid-maze/target/grid-maze.jar` 放入并刷新。点击模板卡片查看玩法介绍，在右侧启用或停用插件。生成页会同步更新模板列表。插件加载失败时，页面会显示原因。`npm.cmd run build:engine` 会复制两个 JAR，并在配置文件不存在时写入示例配置。
 
+接入时只复制插件 JAR，核心源码和核心 JAR 保持原样。每次调用引擎会重新读取启用列表，桌面端刷新后即可使用，无需重启或重打包核心。用同一条迷宫请求对比启用前的 `TEMPLATE_NOT_FOUND` 和启用后的 HTML、通关路线。
+
 ## 命令行验证
 
 ```powershell
@@ -57,6 +63,47 @@ mvn -f plugins/grid-maze/pom.xml package
 ```
 
 第二条命令生成 `out/game.html`。直接使用命令行提交非 ASCII 内容时，请确保标准输入采用 UTF-8。桌面应用已经按 UTF-8 传递。
+
+## 测试与持续集成
+
+在工程根目录用 PowerShell 运行下列命令。测试使用独立临时目录和 Mock 模式，可以离线重复执行。
+
+```powershell
+npm.cmd run build:engine
+npm.cmd run check
+npm.cmd test
+```
+
+- `npm.cmd run check` 检查桌面 JavaScript 语法。
+- `npm.cmd test` 检查密室游戏的 HTML 与数据、空模板的 500 字边界、空白或超长输入、独立迷宫插件的接入和停用、损坏插件的告警与降级。
+- 故障演示可在临时工作副本中将迷宫样例 `plugins/grid-maze/src/main/resources/com/gameforge/maze/example.json` 中的 `K` 改为 `.`。重建后运行测试应出现迷宫集成测试失败。恢复钥匙再重建，复测应通过。
+- [GitHub Actions](https://github.com/Queer-l/OneSentence-Studio/actions) 会在推送 `main`、版本 Tag 或提交 PR 时执行依赖安装、构建、语法检查和测试。
+
+## 协作与贡献
+
+在 Issue 或 PR 中说明问题、行为和验证方式。由另一个成员审查改动并记录具体意见。作者处理后由审查人复核，复核通过再合并。
+
+### 审查记录
+
+| 作者 | 审查人 | Commit 或 PR | 具体意见 | 处理及复核结果 |
+| --- | --- | --- | --- | --- |
+| | | | | |
+| | | | | |
+| | | | | |
+
+### 成员贡献与 AI 核验
+
+| 姓名与学号 | 代码或测试改动及 Commit 或 PR | 审查过的改动及结论 | AI 建议、采用情况与验证结论 |
+| --- | --- | --- | --- |
+| | | | |
+| | | | |
+| | | | |
+
+## 许可证与局限
+
+项目使用 [MIT](LICENSE)，允许复用和修改，分发时保留版权和许可声明。Electron 发行物保留上游 MIT 许可和 Chromium 第三方声明。Java 引擎中的依赖沿用上游许可，发行包附有第三方声明。
+
+本地示例模式使用固定关卡。在线生成需要相应供应商支持的模型和凭据。空模板检查 HTML 格式，玩法需要试玩验证。应用内预览支持游戏目录中的本地资源，外部网络资源会被拦截并记录。
 
 ## 工程目录
 
