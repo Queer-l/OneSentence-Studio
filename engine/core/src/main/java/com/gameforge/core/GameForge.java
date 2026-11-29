@@ -24,10 +24,12 @@ public final class GameForge {
 
     private final TemplateRegistry registry;
     private final GenerationModel model;
+    private final boolean online;
 
     public GameForge(TemplateRegistry registry, EngineConfig config) {
         this.registry = registry;
         model = GenerationModel.from(config);
+        online = "online".equals(config.modelMode());
     }
 
     public static TemplateDraft describeTemplate(EngineConfig config, EngineConfig.TemplateHtml html) {
@@ -47,6 +49,11 @@ public final class GameForge {
     }
 
     public GeneratedGame generate(String prompt, String templateId, List<String> context, Path directory) {
+        return generate(prompt, templateId, context, null, false, directory);
+    }
+
+    public GeneratedGame generate(String prompt, String templateId, List<String> context, JsonNode previousLevel,
+                                  boolean keepLevel, Path directory) {
         if (prompt == null || prompt.isBlank() || prompt.length() > 500) {
             throw new GenerationException("INVALID_PROMPT", "请输入 1 至 500 字的游戏描述。");
         }
@@ -59,11 +66,17 @@ public final class GameForge {
             throw new GenerationException("TEMPLATE_NOT_FOUND", "这个模板尚未启用。请检查配置后重启应用。");
         }
         var custom = entry.template() instanceof CustomTemplate template ? template : null;
+        if (previousLevel != null && !online) {
+            throw new GenerationException("ONLINE_MODEL_REQUIRED", "请先在「我的」启用在线模型，再修改这个版本。");
+        }
+        boolean reviseAttachedHtml = previousLevel != null && custom != null && custom.definition().html() != null;
+        if (reviseAttachedHtml) entry = registry.entries().get(BlankTemplate.ID);
         var descriptor = custom == null ? entry.template().descriptor() : custom.base().descriptor();
+        if (reviseAttachedHtml) descriptor = entry.template().descriptor();
         String defaults = custom == null ? "" : custom.definition().defaults();
         List<Issue> issues = List.of();
         for (int attempt = 0; attempt < 2; attempt++) {
-            JsonNode level = model.generate(prompt.strip(), descriptor, defaults, context, issues);
+            JsonNode level = model.generate(prompt.strip(), descriptor, defaults, context, previousLevel, issues);
             var messages = entry.schema().validate(level);
             if (!messages.isEmpty()) {
                 issues = messages.stream()
@@ -83,7 +96,7 @@ public final class GameForge {
                 throw new GenerationException("TEMPLATE_FAILURE", "模板校验关卡时发生错误。");
             }
             if (result.valid()) {
-                return export(entry, level, result, directory);
+                return export(entry, templateId, level, result, keepLevel, directory);
             }
             issues = result.issues();
         }
@@ -93,7 +106,8 @@ public final class GameForge {
         throw new GenerationException("LEVEL_UNSOLVABLE", "关卡无法通过模板的玩法校验。", issues);
     }
 
-    private static GeneratedGame export(TemplateRegistry.Entry entry, JsonNode level, ValidationResult validation, Path directory) {
+    private static GeneratedGame export(TemplateRegistry.Entry entry, String templateId, JsonNode level,
+                                        ValidationResult validation, boolean keepLevel, Path directory) {
         var descriptor = entry.template().descriptor();
         String html;
         try {
@@ -106,6 +120,7 @@ public final class GameForge {
         }
         try {
             Files.createDirectories(directory);
+            if (keepLevel) Files.writeString(directory.resolve("game.level.json"), level.toString(), StandardCharsets.UTF_8);
             Path temporary = Files.createTempFile(directory, "game-", ".tmp");
             Path file = directory.resolve("game.html");
             try {
@@ -121,6 +136,6 @@ public final class GameForge {
         } catch (IOException exception) {
             throw new GenerationException("EXPORT_FAILED", "无法写入游戏文件。");
         }
-        return new GeneratedGame(descriptor.id(), level.path("title").asText(descriptor.name()), "game.html", validation.solution());
+        return new GeneratedGame(templateId, level.path("title").asText(descriptor.name()), "game.html", validation.solution());
     }
 }

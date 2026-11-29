@@ -95,6 +95,13 @@ body:has(.chat-workspace:not([hidden])) {
 .chat-notice { color: var(--subtle); font-size: .78rem; margin: 0 0 7px; }
 .chat-composer { background: var(--paper); border: 1px solid var(--control-line); border-radius: 16px; padding: 10px 12px; }
 .chat-composer:focus-within { border-color: var(--accent); }
+.revision-source {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 10px;
+  padding: 7px 9px; margin: 0 0 6px; border-radius: 8px; background: var(--tint);
+  color: var(--accent-text); font-size: .82rem; overflow-wrap: anywhere;
+}
+.revision-source .button { min-height: 32px; padding: .28rem .54rem; font-size: .76rem; }
+.revision-source .hint { grid-column: 1 / -1; margin: 0; }
 .chat-composer textarea {
   min-height: 54px; max-height: 126px; resize: vertical; font-size: .9rem; line-height: 1.5; padding: 6px;
   border: 0; background: transparent; outline: 0;

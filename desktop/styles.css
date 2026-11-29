@@ -246,7 +246,8 @@ ol { padding-left: 1.45rem; margin: 0 0 .75rem; max-height: 200px; overflow-y: a
 .game-card-icon::after { content: ""; width: 0; height: 0; border: 6px solid transparent; border-left: 9px solid currentColor; transform: translateX(4px); }
 .game-card-body { display: flex; flex: 1; flex-direction: column; align-items: flex-start; padding: 12px 10px 10px; }
 .game-card-name { margin: 0; font-size: 1.05rem; overflow-wrap: anywhere; }
-.game-card-date { margin-bottom: 12px; }
+.game-card-date { margin-bottom: 4px; }
+.game-card-origin { margin-bottom: 12px; }
 .game-card-actions, .name-modal-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .game-card-actions { margin-top: auto; }
 .game-card-actions .button { min-height: 36px; }

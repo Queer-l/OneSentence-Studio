@@ -6,6 +6,12 @@
 
 项目仓库见 [OneSentence Studio](https://github.com/Queer-l/OneSentence-Studio)，架构、扩展契约及失败处理见 [系统设计文档](docs/DESIGN.docx)。Windows 发行包的启动和校验步骤见提交目录中的 `release/RELEASE.md`。
 
+## Windows 安装包
+
+双击 `OneSentence-Studio-Setup-0.1.3-x64.exe`，选择安装位置，再从开始菜单打开「一句话游戏工坊」。安装包自带 Java 21 运行时。安装版的游戏、版本数据和模型设置写入应用的用户数据目录。可以从游戏库的「打开游戏目录」找到游戏与版本文件。
+
+从源码重建安装包时，在 Windows x64 的工程根目录执行 `npm.cmd ci` 和 `npm.cmd run build:installer`。脚本构建引擎与插件，校验下载的 Java 运行时，并将安装程序写入同级 `release` 目录。
+
 ## 启动
 
 在本目录使用 PowerShell。需要 Node.js 22 或更新版本、JDK 21 或更新版本（带 javac）和 Maven 3.9。安装依赖时需要访问 npm 和 Maven 仓库。
@@ -20,9 +26,13 @@ npm.cmd start
 
 左侧可新建和切换任务。消息、草稿和模板选择保存在本地。在线模式下，继续使用同一模板生成时，会附带当前任务中该模板最近四条成功生成的需求。
 
+在成果卡片点击「基于此版本修改」，输入改动并发送。在线模型会读取选中版本的关卡数据或 HTML，生成可单独试玩的新版本。原版本可继续试玩和保存。版本号按同一任务内成功生成的顺序增加，成果会注明基于哪一版。
+
 ## 游戏库
 
 「游戏库」打开时重新扫描 `games/`，按修改时间展示其中的 HTML 文件。可以从卡片直接试玩。手动放入 `.html` 或 `.htm` 文件后，点击「刷新」即可显示。游戏文件会保留在本地，重启应用后仍可读取。
+
+游戏库卡片显示来源任务、模板和版本。来源任务仍在列表时，可以从卡片跳回对应成果。手动放入的文件显示为「本地 HTML」。
 
 任务成果和游戏库的「试玩」会打开应用内预览。预览窗口下方列出运行期间发现的控制台错误与资源加载失败，点击「重新加载」可重新检查。预览支持内嵌资源和游戏文件所在目录内的本地资源。
 
@@ -38,7 +48,7 @@ npm.cmd start
 
 新建模板采用空模板的自由生成流程。上传的 UTF-8 HTML 文件（最大 256 KB）会打包在 JAR 中并用作导出页面，脚本可通过 `window.gameForgeLevel` 读取生成数据。请将样式、脚本和资源内嵌到页面中。未上传文件时，在线模型根据描述和默认设定生成页面，本地模式提供「点星星」示例。
 
-按输入定制关卡时，打开顶栏「我的」，选择 OpenAI 兼容或 Anthropic，填写配置名称、供应商地址、模型名称和 API Key。每次保存会新增一套配置，在列表点「使用」即可切换。API Key 由操作系统加密。OpenAI 兼容接口使用 `chat/completions` 和 `json_object`，Anthropic 使用 Messages API。旧版在线配置仍可通过 `GAMEFORGE_MODEL_API_KEY` 使用。命令行直接调用在线模型时仍从该环境变量读取密钥。
+按输入定制关卡时，打开顶栏「我的」，选择 OpenAI 兼容、OpenAI Responses 或 Anthropic，填写配置名称、供应商地址、模型名称和 API Key。在列表点「使用」即可切换。API Key 由操作系统加密。OpenAI 兼容使用 `/chat/completions`，OpenAI Responses 使用 `/responses`，Anthropic 使用 `/messages`。Responses 可填写供应商的基础地址或完整 `/responses` 地址。旧版在线配置和命令行直接调用可通过 `GAMEFORGE_MODEL_API_KEY` 提供密钥。
 
 已保存的模型配置支持「测试连接」「编辑」和「删除」。连接测试会向该模型发送一次实际请求。编辑时留空 API Key 可沿用同一供应商地址和接口格式下的已有密钥。删除当前配置时会切回本地示例。
 

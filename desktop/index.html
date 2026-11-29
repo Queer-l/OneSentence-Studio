@@ -52,6 +52,11 @@
           <p id="generation-notice" class="chat-notice feedback" role="status"></p>
           <p id="warnings" class="chat-notice" hidden></p>
           <form id="form" class="chat-composer" hidden>
+            <div id="revision-source" class="revision-source" hidden>
+              <span id="revision-label"></span>
+              <button id="cancel-revision" class="button secondary" type="button">取消修改</button>
+              <p id="revision-notice" class="hint" role="status" hidden></p>
+            </div>
             <details id="template-info" class="chat-template-guide" hidden>
               <summary>玩法与通关验证</summary>
               <dl class="generation-guide">
@@ -89,6 +94,7 @@
                 <details class="chat-solution" hidden><summary>查看通关步骤</summary><ol></ol></details>
                 <div class="chat-result-actions">
                   <button class="chat-play" type="button">试玩</button>
+                  <button class="chat-revise" type="button">基于此版本修改</button>
                   <button class="rename-game" type="button" aria-haspopup="dialog">重命名</button>
                   <button class="chat-library" type="button">保存到游戏库</button>
                   <button class="chat-save" type="button">另存 HTML</button>
@@ -245,9 +251,11 @@ mvn -f plugins/grid-maze/pom.xml package</code></pre>
           <div class="game-card-body">
             <h2 class="game-card-name"></h2>
             <time class="hint game-card-date"></time>
+            <p class="hint game-card-origin"></p>
             <div class="game-card-actions">
               <button type="button" class="button secondary game-card-play">试玩</button>
               <button type="button" class="button secondary rename-game" aria-haspopup="dialog">重命名</button>
+              <button type="button" class="button secondary game-card-task" hidden>查看来源任务</button>
             </div>
           </div>
         </article>
@@ -279,6 +287,7 @@ mvn -f plugins/grid-maze/pom.xml package</code></pre>
                   <label for="model-format">接口格式</label>
                   <select id="model-format">
                     <option value="openai">OpenAI 兼容</option>
+                    <option value="responses">OpenAI Responses</option>
                     <option value="anthropic">Anthropic</option>
                   </select>
                 </div>

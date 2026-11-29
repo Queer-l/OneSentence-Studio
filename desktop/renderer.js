@@ -13,6 +13,7 @@ let templates = [];
 let templatePackages = {};
 let busy = false;
 let ready = false;
+let onlineModel = false;
 let templateRequest = 0;
 let pluginBusy = false;
 let catalog = [];
@@ -21,8 +22,14 @@ let settingsReady = false;
 let settingsBusy = false;
 
 function updateForm() {
+  const base = revisionBase(activeTask);
+  const missingTemplate = base && base.templateId !== 'blank' && !templates.some((item) => item.id === base.templateId);
   byId('count').textContent = prompt.value.length + ' / 500';
-  button.disabled = !activeTask || busy || !ready || !prompt.value.trim();
+  button.disabled = !activeTask || busy || !ready || !prompt.value.trim() || Boolean(base && (!onlineModel || missingTemplate));
+  const notice = byId('revision-notice');
+  notice.textContent = missingTemplate ? '请先启用原版本使用的模板。'
+    : base && !onlineModel ? '请在「我的」启用在线模型后发送。' : '';
+  notice.hidden = !notice.textContent;
   button.setAttribute('aria-label', busy ? '正在生成' : '发送生成请求');
 }
 
@@ -59,6 +66,7 @@ async function loadTemplates() {
     templatePackages = result.packages || {};
     ready = true;
     const offline = result.modelMode === 'mock';
+    onlineModel = !offline;
     modeIndicator.textContent = offline ? '本地示例模式' : '在线模型模式';
     modeIndicator.dataset.state = offline ? 'local' : 'online';
     const notes = byId('warnings');
@@ -480,7 +488,8 @@ function renderSettings(result, scrollToSaved = false) {
     const active = profile.id === result.activeProfileId;
     card.dataset.active = String(active);
     card.querySelector('.profile-name').textContent = profile.name;
-    const format = profile.format === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容';
+    const format = Array.from(modelFormat.options).find((option) => option.value === profile.format)?.textContent
+      ?? profile.format;
     card.querySelector('.profile-model').textContent = format + ' · ' + profile.modelName;
     card.querySelector('.profile-address').textContent = profile.modelBaseUrl;
     card.querySelector('.profile-key').textContent = profile.hasApiKey ? 'API Key 已配置' : 'API Key 未配置';
@@ -715,6 +724,7 @@ byId('rename-game-form').addEventListener('submit', (event) => {
   for (const card of document.querySelectorAll('[data-game-filename]')) {
     if (card.dataset.gameFilename === renamingFilename) showGameName(card, name);
   }
+  if (revisionBase(activeTask)?.result.filename === renamingFilename) showRevision();
   renameGameDialog.close();
 });
 
@@ -733,6 +743,13 @@ async function refreshGames() {
     const result = await window.forge.games();
     if (request !== gamesRequest) return;
     if (!result.ok) throw new Error(result.message);
+    const savedOrigins = new Map();
+    for (const task of tasks.items) {
+      let version = 0;
+      for (const turn of task.turns) {
+        if (turn.result?.ok) savedOrigins.set(turn.result.filename, gameOrigin(task, turn, ++version));
+      }
+    }
     const cards = result.games.map((game) => {
       const card = byId('game-card').content.firstElementChild.cloneNode(true);
       card.querySelector('.game-card-name').title = game.filename;
@@ -740,6 +757,23 @@ async function refreshGames() {
       const date = card.querySelector('time');
       date.dateTime = new Date(game.modifiedAt).toISOString();
       date.textContent = gameDate.format(game.modifiedAt);
+      const origin = game.origin ?? savedOrigins.get(game.filename);
+      const sourceTask = origin && tasks.items.find((task) => task.id === origin.taskId);
+      card.querySelector('.game-card-origin').textContent = origin
+        ? '任务：' + (sourceTask ? taskTitle(sourceTask) : origin.taskName) +
+          ' · ' + origin.templateName + ' · ' + versionLabel(origin)
+        : '本地 HTML';
+      const taskButton = card.querySelector('.game-card-task');
+      taskButton.hidden = !sourceTask;
+      taskButton.addEventListener('click', () => {
+        activate(byId('tab-generate'));
+        openTask(sourceTask);
+        saveTasks();
+        const resultCard = Array.from(document.querySelectorAll('.chat-result[data-game-filename]'))
+          .find((entry) => entry.dataset.gameFilename === game.filename);
+        resultCard?.scrollIntoView({ block: 'nearest' });
+        resultCard?.querySelector('.chat-play').focus({ preventScroll: true });
+      });
       const play = card.querySelector('.game-card-play');
       play.addEventListener('click', () => runLibraryAction(() => window.forge.playGame(previewRequest(card, game.filename))));
       return card;
@@ -840,6 +874,37 @@ function taskTitle(task) {
   return first ? first.length > 26 ? first.slice(0, 26) + '…' : first : '新任务';
 }
 
+function gameOrigin(task, turn, version) {
+  return turn.result?.origin ?? {
+    taskId: task.id, taskName: taskTitle(task), templateName: turn.templateName || '空模板',
+    templateId: turn.templateId, version
+  };
+}
+
+function versionLabel(origin) {
+  return 'V' + origin.version + (origin.baseVersion ? '（基于 V' + origin.baseVersion + '）' : '');
+}
+
+function revisionBase(task) {
+  return task?.revisionBase
+    ? task.turns.find((turn) => turn.result?.ok && turn.result.filename === task.revisionBase)
+    : undefined;
+}
+
+function showRevision() {
+  const base = revisionBase(activeTask);
+  byId('revision-source').hidden = !base;
+  template.disabled = Boolean(base);
+  if (!base) return;
+  let version = 0;
+  for (const turn of activeTask.turns) {
+    if (turn.result?.ok) version += 1;
+    if (turn === base) break;
+  }
+  byId('revision-label').textContent = '基于 V' + gameOrigin(activeTask, base, version).version + ' 修改 · ' +
+    (gameNames[base.result.filename] ?? base.result.title);
+}
+
 function renderTaskList() {
   byId('chat-tasks').replaceChildren(...tasks.items.map((task) => {
     const item = document.createElement('button');
@@ -876,15 +941,19 @@ function showTaskComposer() {
   byId('first-task').hidden = Boolean(activeTask);
   prompt.value = activeTask?.draft ?? '';
   const templateId = activeTask?.templateId;
-  template.value = templates.some((item) => item.id === templateId) ? templateId : 'blank';
+  const selected = revisionBase(activeTask)?.templateId || templateId;
+  template.value = templates.some((item) => item.id === selected) ? selected : 'blank';
+  showRevision();
   updateTemplateGuide();
   updateForm();
 }
 
 function selectTaskTemplate(id) {
+  delete activeTask.revisionBase;
   activeTask.templateId = id;
   activeTask.draft = prompt.value;
   template.value = id;
+  showRevision();
   updateTemplateGuide();
   updateForm();
   saveTasks();
@@ -908,12 +977,16 @@ function scrollConversation() {
 
 function renderConversation() {
   const turns = activeTask?.turns ?? [];
+  let version = 0;
   byId('chat-welcome').hidden = turns.length > 0;
-  byId('chat-messages').replaceChildren(...turns.map(renderTurn));
+  byId('chat-messages').replaceChildren(...turns.map((turn) => {
+    if (turn.result?.ok) version += 1;
+    return renderTurn(turn, activeTask, version);
+  }));
   scrollConversation();
 }
 
-function renderTurn(turn) {
+function renderTurn(turn, task, version) {
   const node = byId('chat-turn').content.firstElementChild.cloneNode(true);
   node.querySelector('.chat-user p').textContent = turn.prompt;
   const summary = node.querySelector('.chat-reply-summary');
@@ -939,8 +1012,9 @@ function renderTurn(turn) {
   const card = node.querySelector('.chat-result');
   card.hidden = false;
   bindGameName(card, result.filename, result.title);
+  const origin = gameOrigin(task, turn, version);
   const hasSolution = result.solution.length > 0;
-  card.querySelector('.chat-result-meta').textContent = turn.templateName +
+  card.querySelector('.chat-result-meta').textContent = versionLabel(origin) + ' · ' + origin.templateName +
     (hasSolution ? ' · 通关路线 ' + result.solution.length + ' 步' : ' · HTML 游戏');
   const steps = card.querySelector('.chat-solution');
   steps.hidden = !hasSolution;
@@ -953,6 +1027,12 @@ function renderTurn(turn) {
   const library = card.querySelector('.chat-library');
   const save = card.querySelector('.chat-save');
   const status = card.querySelector('.chat-action-status');
+  card.querySelector('.chat-revise').addEventListener('click', () => {
+    task.revisionBase = result.filename;
+    showTaskComposer();
+    saveTasks();
+    prompt.focus();
+  });
   play.addEventListener('click', () => runResultAction(play, status, () => window.forge.preview(previewRequest(card, result.filename))));
   library.dataset.filename = result.filename;
   setLibraryButton(library, result);
@@ -1107,16 +1187,23 @@ byId('show-tasks').addEventListener('click', (event) => {
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
   const description = prompt.value.trim();
-  if (!activeTask || busy || !ready || !description) return;
+  if (button.disabled || !description) return;
   const task = activeTask;
-  const templateId = template.value || 'blank';
-  const context = task.turns.filter((turn) => turn.result?.ok && turn.templateId === templateId)
+  const base = revisionBase(task);
+  const templateId = base?.templateId || template.value || 'blank';
+  const completed = task.turns.filter((turn) => turn.result?.ok);
+  const context = base ? [] : completed.filter((turn) => turn.templateId === templateId)
     .slice(-4).map((turn) => turn.prompt);
   const turn = {
     prompt: description,
     templateId,
-    templateName: templates.find((entry) => entry.id === templateId)?.name || '空模板'
+    templateName: templates.find((entry) => entry.id === templateId)?.name || base?.templateName || '空模板'
   };
+  const origin = {
+    taskId: task.id, taskName: taskTitle(task), templateName: turn.templateName.slice(0, 100), version: completed.length + 1
+  };
+  const revision = base && { filename: base.result.filename, title: base.result.title };
+  if (base) origin.baseVersion = gameOrigin(task, base, completed.indexOf(base) + 1).version;
   task.turns.push(turn);
   task.draft = '';
   task.templateId = templateId;
@@ -1126,24 +1213,36 @@ form.addEventListener('submit', async (event) => {
   updateForm();
   renderTaskList();
   byId('chat-welcome').hidden = true;
-  const pending = renderTurn(turn);
+  const pending = renderTurn(turn, task, origin.version);
   byId('chat-messages').append(pending);
   scrollConversation();
   try {
-    turn.result = await window.forge.generate({ prompt: description, templateId, context });
+    turn.result = await window.forge.generate({ prompt: description, templateId, context, origin, revision });
   } catch {
     turn.result = { ok: false, message: '生成失败，请重试。' };
   } finally {
     busy = false;
+    if (base && task.revisionBase === base.result.filename) {
+      if (turn.result.ok && !task.draft) delete task.revisionBase;
+      if (!turn.result.ok && !task.draft) task.draft = description;
+    }
     saveTasks();
-    updateForm();
     if (task === activeTask) {
-      if (pending.isConnected) pending.replaceWith(renderTurn(turn));
+      showTaskComposer();
+      if (pending.isConnected) pending.replaceWith(renderTurn(turn, task, origin.version));
       else renderConversation();
       scrollConversation();
     }
+    updateForm();
     if (templateDetails.open) renderTemplateDetails();
   }
+});
+
+byId('cancel-revision').addEventListener('click', () => {
+  delete activeTask.revisionBase;
+  showTaskComposer();
+  saveTasks();
+  prompt.focus();
 });
 
 prompt.addEventListener('input', () => {

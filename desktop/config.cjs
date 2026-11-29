@@ -96,7 +96,7 @@ function settings(config) {
 }
 
 function profileFromInput(input, allowEmptyKey = false) {
-  if (!['openai', 'anthropic'].includes(input?.format)) return null;
+  if (!['openai', 'responses', 'anthropic'].includes(input?.format)) return null;
   const name = typeof input.name === 'string' ? input.name.trim() : '';
   const endpoint = typeof input.modelBaseUrl === 'string' ? input.modelBaseUrl.trim() : '';
   const modelName = typeof input.modelName === 'string' ? input.modelName.trim() : '';

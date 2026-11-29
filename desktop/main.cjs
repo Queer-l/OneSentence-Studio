@@ -1,18 +1,24 @@
 const { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
+const { constants, existsSync } = require('node:fs');
 const { mkdir, mkdtemp, rm, copyFile, realpath, stat } = require('node:fs/promises');
 const { basename, join, resolve, relative, isAbsolute } = require('node:path');
 const os = require('node:os');
 const { createConfigStore, modelProfiles, activeProfileId, settings, profileFromInput, replaceFile } = require('./config.cjs');
-const { createGameLibrary } = require('./games.cjs');
+const { createGameLibrary, createGameVersions } = require('./games.cjs');
 const { createPreview } = require('./preview.cjs');
 
-const home = resolve(process.env.GAMEFORGE_HOME || join(__dirname, '..', 'runtime'));
-const java = process.env.GAMEFORGE_JAVA || 'java';
+const bundledRuntime = app.isPackaged ? join(process.resourcesPath, 'gameforge') : null;
+const installed = Boolean(bundledRuntime && existsSync(join(bundledRuntime, 'gameforge.jar')));
+const dataRoot = installed ? app.getPath('userData') : join(__dirname, '..');
+const home = resolve(process.env.GAMEFORGE_HOME || join(dataRoot, 'runtime'));
+const engineJar = join(installed && !process.env.GAMEFORGE_HOME ? bundledRuntime : home, 'gameforge.jar');
+const java = process.env.GAMEFORGE_JAVA || (installed ? join(bundledRuntime, 'java', 'bin', 'java.exe') : 'java');
 const configStore = createConfigStore(home);
-const gameLibrary = createGameLibrary(resolve(process.env.GAMEFORGE_GAMES_DIR || join(__dirname, '..', 'games')));
+const gameLibrary = createGameLibrary(resolve(process.env.GAMEFORGE_GAMES_DIR || join(dataRoot, 'games')));
 const generatedGames = createGameLibrary(join(gameLibrary.directory, '.generated'));
+const gameVersions = createGameVersions(join(gameLibrary.directory, '.versions'));
 let window;
 let showPreview;
 let temporaryRoot;
@@ -49,7 +55,7 @@ function modelCredentials(config) {
 
 function runEngine(request, out, apiKey) {
   return new Promise((settle) => {
-    const child = spawn(java, ['-jar', join(home, 'gameforge.jar'), '--home', home, '--out', out], {
+    const child = spawn(java, ['-jar', engineJar, '--home', home, '--out', out], {
       windowsHide: true,
       env: apiKey === undefined ? process.env : { ...process.env, GAMEFORGE_MODEL_API_KEY: apiKey },
       stdio: ['pipe', 'pipe', 'pipe']
@@ -113,7 +119,12 @@ function register(channel, handler) {
 
 register('forge:list', () => runEngine({ action: 'listTemplates' }, temporaryRoot));
 
-register('forge:games', async () => ({ ok: true, games: await gameLibrary.list() }));
+register('forge:games', async () => {
+  const games = await gameLibrary.list();
+  return { ok: true, games: await Promise.all(games.map(async (game) => ({
+    ...game, origin: await gameVersions.origin(game.filename)
+  }))) };
+});
 
 register('forge:save-game', async (filename) => {
   return await gameLibrary.saveDraft(generatedGames, filename)
@@ -363,6 +374,15 @@ register('forge:generate', async (input) => {
       context.some((message) => typeof message !== 'string' || message.length > 500)) {
     return failure('INVALID_CONTEXT', '对话上下文格式无效。');
   }
+  const { origin, revision } = input;
+  if (origin && (typeof origin.taskId !== 'string' || origin.taskId.length > 100 ||
+      typeof origin.taskName !== 'string' || origin.taskName.length > 100 ||
+      typeof origin.templateName !== 'string' || origin.templateName.length > 100 ||
+      !Number.isSafeInteger(origin.version) || origin.version < 1 ||
+      (revision && (!Number.isSafeInteger(origin.baseVersion) || origin.baseVersion < 1 ||
+        origin.baseVersion >= origin.version)))) {
+    return failure('INVALID_ORIGIN', '任务来源信息有误。');
+  }
   generating = true;
   resultFilename = undefined;
   let directory;
@@ -370,11 +390,25 @@ register('forge:generate', async (input) => {
     const config = await configStore.read();
     const credentials = modelCredentials(config);
     if (!credentials.ok) return credentials;
+    const request = { action: 'generate', prompt: input.prompt, templateId: input.templateId, context, keepLevel: Boolean(origin) };
+    if (revision != null) {
+      if (config.modelMode !== 'online') return failure('ONLINE_MODEL_REQUIRED', '请先在「我的」启用在线模型。');
+      const source = await findGeneratedGame(revision.filename);
+      if (!source) return failure('REVISION_NOT_FOUND', '找不到选中的旧版 HTML。');
+      const base = await gameVersions.origin(revision.filename);
+      if (base && (base.templateId !== input.templateId || (origin && base.taskId !== origin.taskId))) {
+        return failure('INVALID_REVISION', '选中的版本与当前任务或模板不匹配。');
+      }
+      const title = typeof revision.title === 'string' ? revision.title.slice(0, 100) : '原版本';
+      request.previousLevel = await gameVersions.revision(revision.filename, source, title);
+      if (!request.previousLevel) return failure('INVALID_REVISION', '无法读取这个版本的游戏数据。');
+      if (Buffer.byteLength(JSON.stringify(request), 'utf8') > 2 * 1024 * 1024) {
+        return failure('REVISION_TOO_LARGE', '原版本数据超过 2 MB，无法发送给模型。');
+      }
+    }
     await generatedGames.prepare();
     directory = await mkdtemp(join(generatedGames.directory, '.pending-'));
-    const result = await runEngine({
-      action: 'generate', prompt: input.prompt, templateId: input.templateId, context
-    }, directory, credentials.apiKey);
+    const result = await runEngine(request, directory, credentials.apiKey);
     if (!result.ok) return result;
 
     const root = await realpath(directory);
@@ -384,8 +418,13 @@ register('forge:generate', async (input) => {
       return failure('ENGINE_PROTOCOL', '生成文件位置有误。');
     }
     const { title, templateId, solution, modelMode } = result;
-    resultFilename = basename(await generatedGames.publish(output, title));
-    return { ok: true, title, templateId, solution, modelMode, filename: resultFilename, savedToLibrary: false };
+    const provenance = origin ? {
+      taskId: origin.taskId, taskName: origin.taskName, templateName: origin.templateName, templateId, version: origin.version,
+      ...(revision && { baseVersion: origin.baseVersion, baseFilename: revision.filename })
+    } : undefined;
+    resultFilename = basename(await generatedGames.publish(output, title, provenance && gameVersions,
+      provenance, join(root, 'game.level.json')));
+    return { ok: true, title, templateId, solution, modelMode, filename: resultFilename, origin: provenance, savedToLibrary: false };
   } finally {
     generating = false;
     if (directory) {
@@ -425,7 +464,20 @@ register('forge:save', async (filename = resultFilename) => {
   return { ok: true };
 });
 
+async function initializeInstalledRuntime() {
+  if (!installed || process.env.GAMEFORGE_HOME) return;
+  await mkdir(configStore.pluginDirectory, { recursive: true });
+  for (const file of ['config.json', 'plugins/grid-maze.jar']) {
+    try {
+      await copyFile(join(bundledRuntime, file), join(home, file), constants.COPYFILE_EXCL);
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+  }
+}
+
 app.whenReady().then(async () => {
+  await initializeInstalledRuntime();
   temporaryRoot = await mkdtemp(join(os.tmpdir(), 'gameforge-'));
   showPreview = createPreview();
   window = new BrowserWindow({

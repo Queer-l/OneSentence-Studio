@@ -1,0 +1,33 @@
+{
+  "appId": "studio.onesentence.gameforge",
+  "productName": "OneSentence Studio",
+  "electronDist": "node_modules/electron/dist",
+  "artifactName": "OneSentence-Studio-Setup-${version}-${arch}.${ext}",
+  "directories": {
+    "output": "runtime/installer-build"
+  },
+  "files": [
+    "desktop/**/*",
+    "package.json",
+    "LICENSE"
+  ],
+  "extraResources": [
+    { "from": "runtime/gameforge.jar", "to": "gameforge/gameforge.jar" },
+    { "from": "runtime/plugins/grid-maze.jar", "to": "gameforge/plugins/grid-maze.jar" },
+    { "from": "runtime-config.example.json", "to": "gameforge/config.json" },
+    { "from": "runtime/installer-java", "to": "gameforge/java" }
+  ],
+  "win": {
+    "executableName": "OneSentence-Studio",
+    "target": "nsis",
+    "signAndEditExecutable": false
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": false,
+    "shortcutName": "一句话游戏工坊",
+    "deleteAppDataOnUninstall": false
+  }
+}

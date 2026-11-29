@@ -57,7 +57,8 @@ public final class Main {
         }
 
         String action = request.path("action").asText();
-        if (!List.of("packageTemplate", "repackageTemplate", "describeTemplate").contains(action) && input.length > 16_384) {
+        boolean revision = action.equals("generate") && request.has("previousLevel");
+        if (!revision && !List.of("packageTemplate", "repackageTemplate", "describeTemplate").contains(action) && input.length > 16_384) {
             throw new GenerationException("INVALID_REQUEST", "请求超过大小限制。");
         }
         Path plugins = home.resolve("plugins");
@@ -97,7 +98,12 @@ public final class Main {
                 case "generate" -> {
                     String prompt = string(request, "prompt", false);
                     String templateId = string(request, "templateId", true);
-                    var result = new GameForge(registry, config).generate(prompt, templateId, context(request), Path.of(args[3]));
+                    JsonNode previousLevel = request.get("previousLevel");
+                    if (previousLevel != null && !previousLevel.isObject()) {
+                        throw new GenerationException("INVALID_REVISION", "原版本数据格式无效。");
+                    }
+                    var result = new GameForge(registry, config).generate(prompt, templateId, context(request),
+                            previousLevel, request.path("keepLevel").asBoolean(false), output);
                     ObjectNode value = JSON.valueToTree(result);
                     value.put("ok", true).put("modelMode", config.modelMode());
                     yield value;

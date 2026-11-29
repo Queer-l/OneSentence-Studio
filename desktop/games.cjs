@@ -1,9 +1,72 @@
 const { randomUUID } = require('node:crypto');
-const { lstat, mkdir, readdir, rename } = require('node:fs/promises');
+const { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 
 const htmlFile = /\.html?$/i;
 const generatedSuffix = /--[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const maximumRevision = 2 * 1024 * 1024;
+
+function validFilename(filename) {
+  return typeof filename === 'string' && !/[/\\:\x00]/.test(filename) && htmlFile.test(filename);
+}
+
+async function readJson(path) {
+  try {
+    const info = await regularFile(path);
+    if (!info || info.size > maximumRevision) return null;
+    const value = JSON.parse(await readFile(path, 'utf8'));
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+  } catch (error) {
+    if (error.code === 'ENOENT' || error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
+function createGameVersions(directory) {
+  async function record(filename, origin, levelFile) {
+    const target = join(directory, filename);
+    await mkdir(directory, { recursive: true });
+    const staging = await mkdtemp(join(directory, '.pending-'));
+    try {
+      await writeFile(join(staging, 'origin.json'), JSON.stringify(origin), 'utf8');
+      if (levelFile) await rename(levelFile, join(staging, 'level.json'));
+      await rename(staging, target);
+    } finally {
+      await rm(staging, { recursive: true, force: true });
+    }
+  }
+
+  async function revision(filename, path, title) {
+    if (!validFilename(filename)) return null;
+    const info = await regularFile(path);
+    if (!info || info.size > 8 * maximumRevision) return null;
+    const html = await readFile(path, 'utf8');
+    const sandbox = html.match(/<body><iframe title="[^"]*" sandbox="allow-scripts" srcdoc="([^"]*)"><\/iframe><\/body>/);
+    const stored = await readJson(join(directory, filename, 'level.json'));
+    if (sandbox) {
+      const entities = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"' };
+      const original = sandbox[1].replace(/&(?:amp|lt|gt|quot);/g, (entity) => entities[entity])
+        .replace(/\n<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy"[^\n]*>\n/, '\n');
+      if (!stored || original.includes('window.gameForgeLevel = JSON.parse')) return { title, html: original };
+    }
+    if (stored) return stored;
+    const encoded = html.match(/<script id="level" type="application\/octet-stream">([A-Za-z0-9+/=]+)<\/script>/)?.[1];
+    if (!encoded) return null;
+    try {
+      const level = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+      return level && typeof level === 'object' && !Array.isArray(level) ? level : null;
+    } catch {
+      return null;
+    }
+  }
+
+  return {
+    record,
+    revision,
+    origin: (filename) => validFilename(filename) ? readJson(join(directory, filename, 'origin.json')) : null,
+    remove: (filename) => rm(join(directory, filename), { recursive: true, force: true })
+  };
+}
 
 async function regularFile(path) {
   try {
@@ -20,12 +83,18 @@ function createGameLibrary(directory) {
     await mkdir(directory, { recursive: true });
   }
 
-  async function publish(source, title) {
+  async function publish(source, title, versions, origin, levelFile) {
     const name = String(title ?? '').replace(/[.<>:"/\\|?*\x00-\x1f]/g, ' ')
       .trim().split(/\s+/).join(' ').slice(0, 70).trimEnd() || '未命名游戏';
     const filename = name + '--' + randomUUID() + '.html';
     const path = join(directory, filename);
-    await rename(source, path);
+    if (versions) await versions.record(filename, origin, levelFile);
+    try {
+      await rename(source, path);
+    } catch (error) {
+      if (versions) await versions.remove(filename);
+      throw error;
+    }
     return path;
   }
 
@@ -44,7 +113,7 @@ function createGameLibrary(directory) {
   }
 
   async function find(filename) {
-    if (typeof filename !== 'string' || /[/\\:\x00]/.test(filename) || !htmlFile.test(filename)) return null;
+    if (!validFilename(filename)) return null;
     const path = join(directory, filename);
     return await regularFile(path) ? path : null;
   }
@@ -65,4 +134,4 @@ function createGameLibrary(directory) {
   return { directory, prepare, publish, list, find, saveDraft };
 }
 
-module.exports = { createGameLibrary };
+module.exports = { createGameLibrary, createGameVersions };

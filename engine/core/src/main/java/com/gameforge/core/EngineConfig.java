@@ -24,7 +24,7 @@ public record EngineConfig(String modelMode, String modelBaseUrl, String modelNa
         if (!List.of("mock", "online").contains(modelMode)) {
             throw new GenerationException("CONFIG_INVALID", "modelMode 必须是 mock 或 online。");
         }
-        if (!List.of("openai", "anthropic").contains(modelFormat)) {
+        if (!List.of("openai", "responses", "anthropic").contains(modelFormat)) {
             throw new GenerationException("CONFIG_INVALID", "模型接口格式无效。");
         }
     }
