@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+  <title>网格迷宫</title>
+  <style>
+    __GAME_STYLE__
+    #board { display: block; width: min(100%, 26rem); background: #f0f4ec; border-radius: 8px; font-family: monospace; }
+    .wall { fill: #183e47; } .key { fill: #775017; } .exit { fill: #276153; }
+    .player { fill: #a23d25; } .tile { stroke: #d5ded2; stroke-width: .035px; }
+    .controls { margin: .75rem 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <header><h1 id="title"></h1><p>使用方向键或下方按钮移动。拿到钥匙 K 后，前往出口 E。</p></header>
+    <svg id="board" role="img" aria-label="迷宫地图"></svg>
+    <div class="controls" aria-label="移动方向">
+      <button data-direction="ArrowUp">上</button><button data-direction="ArrowLeft">左</button>
+      <button data-direction="ArrowDown">下</button><button data-direction="ArrowRight">右</button>
+    </div>
+    <p id="status" class="status" role="status"></p>
+    <footer><button id="reset">重玩</button></footer>
+  </main>
+  <script id="level" type="application/octet-stream">__LEVEL_BASE64__</script>
+  <script>
+    'use strict';
+    const byId = (id) => document.getElementById(id);
+    const level = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(byId('level').textContent), (char) => char.charCodeAt(0))));
+    const grid = level.grid;
+    const board = byId('board');
+    const status = byId('status');
+    const directions = { ArrowUp: [0,-1], ArrowDown: [0,1], ArrowLeft: [-1,0], ArrowRight: [1,0] };
+    const startRow = grid.findIndex((line) => line.includes('S'));
+    const startColumn = grid[startRow].indexOf('S');
+    let row, column, key, won;
+    document.title = level.title;
+    byId('title').textContent = level.title;
+    board.setAttribute('viewBox', '0 0 ' + grid[0].length + ' ' + grid.length);
+
+    function shape(name, attributes, label) {
+      const element = document.createElementNS('http://www.w3.org/2000/svg', name);
+      for (const [keyName, value] of Object.entries(attributes)) element.setAttribute(keyName, value);
+      if (label) element.textContent = label;
+      board.append(element);
+    }
+
+    function draw() {
+      board.replaceChildren();
+      grid.forEach((line, tileRow) => Array.from(line).forEach((symbol, tileColumn) => {
+        shape('rect', {
+          x: tileColumn, y: tileRow, width: 1, height: 1,
+          class: symbol === '#' ? 'wall tile' : 'tile', fill: 'transparent'
+        });
+        if (symbol === 'E' || (symbol === 'K' && !key)) {
+          shape('text', {
+            x: tileColumn + .5, y: tileRow + .69, 'text-anchor': 'middle', 'font-size': .54,
+            class: symbol === 'K' ? 'key' : 'exit'
+          }, symbol);
+        }
+      }));
+      shape('circle', { class: 'player', cx: column + .5, cy: row + .5, r: .32 });
+      status.dataset.won = String(won);
+      board.dataset.position = column + ',' + row;
+    }
+
+    function move(direction) {
+      if (won) return;
+      const [changeColumn, changeRow] = directions[direction];
+      const nextRow = row + changeRow;
+      const nextColumn = column + changeColumn;
+      const symbol = grid[nextRow]?.[nextColumn];
+      if (!symbol || symbol === '#') {
+        status.textContent = '这里走不通。';
+        return;
+      }
+      row = nextRow;
+      column = nextColumn;
+      key ||= symbol === 'K';
+      won = symbol === 'E' && key;
+      if (won) status.textContent = '通关！你用钥匙打开了出口。';
+      else if (symbol === 'E') status.textContent = '出口锁着，先去拿钥匙。';
+      else status.textContent = key ? '已持有钥匙，前往出口。' : '继续寻找钥匙 K。';
+      draw();
+    }
+
+    function reset() {
+      row = startRow;
+      column = startColumn;
+      key = false;
+      won = false;
+      status.textContent = '从起点出发，寻找钥匙。';
+      draw();
+    }
+
+    window.addEventListener('keydown', (event) => {
+      if (!Object.hasOwn(directions, event.key)) return;
+      event.preventDefault();
+      move(event.key);
+    });
+    document.querySelectorAll('[data-direction]').forEach((button) => {
+      button.addEventListener('click', () => move(button.dataset.direction));
+    });
+    byId('reset').addEventListener('click', reset);
+    reset();
+  </script>
+</body>
+</html>

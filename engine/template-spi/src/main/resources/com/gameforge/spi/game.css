@@ -1,0 +1,15 @@
+* { box-sizing: border-box; }
+:root { font-family: "Microsoft YaHei UI", system-ui, sans-serif; color: #102c33; background: #e8eee9; }
+body { margin: 0; padding: 2rem 1rem; }
+main { max-width: 44rem; margin: auto; padding: clamp(1.25rem, 4vw, 2.5rem); background: #fcfdfa; border: 1px solid #bfcdc5; border-radius: 18px; }
+h1 { margin: 0 0 .4rem; font-size: clamp(1.5rem, 5vw, 2.4rem); overflow-wrap: anywhere; }
+p { line-height: 1.55; overflow-wrap: anywhere; }
+button { min-height: 2.65rem; cursor: pointer; font: inherit; font-weight: 650; background: #f2f7f3; border: 1px solid #8da99e; border-radius: 8px; color: #134438; padding: .45rem .85rem; overflow-wrap: anywhere; }
+button:hover:not(:disabled) { background: #dfeee5; }
+button:focus-visible { outline: 3px solid #a16823; outline-offset: 3px; }
+button:disabled { opacity: .55; cursor: default; }
+.controls { display: flex; gap: .6rem; flex-wrap: wrap; }
+.status { min-height: 3rem; padding: .6rem .85rem; background: #f2f4ec; border-radius: 8px; }
+#items { color: #41625a; }
+header { margin-bottom: 1.2rem; }
+footer { margin-top: 1rem; }

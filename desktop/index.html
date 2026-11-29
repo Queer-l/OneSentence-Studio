@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'">
+  <title>一句话游戏工坊</title>
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="chat.css">
+  <script src="renderer.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>一句话游戏工坊</div>
+      <nav class="navigation" role="tablist" aria-label="工作台页面">
+        <button id="tab-generate" type="button" role="tab" aria-controls="page-generate" aria-selected="true">生成</button>
+        <button id="tab-templates" type="button" role="tab" aria-controls="page-templates" aria-selected="false" tabindex="-1">模板管理</button>
+        <button id="tab-games" type="button" role="tab" aria-controls="page-games" aria-selected="false" tabindex="-1">游戏库</button>
+        <button id="tab-settings" type="button" role="tab" aria-controls="page-settings" aria-selected="false" tabindex="-1">我的</button>
+      </nav>
+      <span id="mode" class="mode" role="status">正在连接生成引擎</span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section id="page-generate" class="chat-workspace" role="tabpanel" aria-labelledby="tab-generate">
+      <aside class="chat-sidebar" aria-labelledby="task-list-title">
+        <button id="new-task" class="chat-new" type="button" aria-haspopup="dialog"><span aria-hidden="true">＋</span> 新建任务</button>
+        <h2 id="task-list-title">任务对话</h2>
+        <div id="chat-tasks" class="chat-tasks"></div>
+      </aside>
+      <section class="chat-main" aria-labelledby="chat-title">
+        <header class="chat-header">
+          <h1 id="chat-title">生成</h1>
+          <button id="show-tasks" class="chat-task-toggle" type="button" aria-expanded="false" aria-controls="chat-tasks">任务列表</button>
+        </header>
+        <div id="chat-scroll" class="chat-scroll">
+          <div class="chat-content">
+            <div id="chat-welcome" class="chat-welcome">
+              <div class="chat-emblem" aria-hidden="true"><span></span></div>
+              <h2>今天想做什么游戏？</h2>
+              <p>描述玩法，生成可离线试玩的 HTML 游戏。</p>
+              <button id="first-task" class="button primary" type="button" aria-haspopup="dialog">新建任务</button>
+              <div id="samples" class="samples" role="group" aria-label="试试示例" hidden></div>
+            </div>
+            <div id="chat-messages" class="chat-messages" role="log" aria-label="生成对话"></div>
+          </div>
+        </div>
+        <div class="chat-footer">
+          <p id="generation-notice" class="chat-notice feedback" role="status"></p>
+          <p id="warnings" class="chat-notice" hidden></p>
+          <form id="form" class="chat-composer" hidden>
+            <details id="template-info" class="chat-template-guide" hidden>
+              <summary>玩法与通关验证</summary>
+              <dl class="generation-guide">
+                <div><dt>玩法</dt><dd id="guide-gameplay"></dd></div>
+                <div id="guide-win-row"><dt>通关条件</dt><dd id="guide-win"></dd></div>
+                <div><dt>生成验证</dt><dd id="guide-validation"></dd></div>
+              </dl>
+            </details>
+            <label for="prompt" class="sr-only">游戏描述</label>
+            <textarea id="prompt" maxlength="500" required placeholder="描述你想制作的游戏…"></textarea>
+            <div class="composer-toolbar">
+              <div class="composer-template">
+                <label for="template">玩法模板</label>
+                <select id="template"><option value="blank">空模板（自由生成）</option></select>
+              </div>
+              <span id="count" class="chat-count">0 / 500</span>
+              <button id="generate" class="chat-send" type="submit" aria-label="发送生成请求" disabled><span aria-hidden="true">↑</span></button>
+            </div>
+          </form>
+        </div>
+      </section>
+      <template id="chat-turn">
+        <div class="chat-turn">
+          <div class="chat-user"><p></p></div>
+          <div class="chat-reply">
+            <span class="chat-reply-icon" aria-hidden="true">✦</span>
+            <div class="chat-reply-body">
+              <p class="chat-reply-summary"></p>
+              <ul class="chat-issues" hidden></ul>
+              <article class="chat-result" hidden>
+                <div class="chat-result-heading">
+                  <span class="chat-result-icon" aria-hidden="true">▷</span>
+                  <div><h3></h3><p class="chat-result-meta"></p></div>
+                </div>
+                <details class="chat-solution" hidden><summary>查看通关步骤</summary><ol></ol></details>
+                <div class="chat-result-actions">
+                  <button class="chat-play" type="button">试玩</button>
+                  <button class="rename-game" type="button" aria-haspopup="dialog">重命名</button>
+                  <button class="chat-library" type="button">保存到游戏库</button>
+                  <button class="chat-save" type="button">另存 HTML</button>
+                </div>
+                <p class="chat-action-status feedback" role="status"></p>
+              </article>
+            </div>
+          </div>
+        </div>
+      </template>
+    </section>
+
+    <section id="page-templates" role="tabpanel" aria-labelledby="tab-templates" hidden>
+      <header class="page-heading heading-with-actions">
+        <div>
+          <h1>模板管理</h1>
+          <p>选择模板查看玩法介绍。已启用的插件会出现在生成页。</p>
+        </div>
+        <div class="page-actions">
+          <button id="open-template-guide" class="button secondary" type="button" aria-haspopup="dialog" aria-controls="template-guide">模板指南</button>
+          <button id="open-template-creator" class="button primary" type="button" aria-haspopup="dialog" aria-controls="template-creator" disabled>创建模板</button>
+          <button id="refresh-plugins" class="button secondary" type="button">刷新</button>
+          <button id="open-plugins" class="button secondary" type="button">打开插件目录</button>
+        </div>
+      </header>
+      <div class="template-workspace">
+        <section aria-label="模板列表">
+          <div id="template-grid" class="template-grid"><p class="hint">正在读取模板…</p></div>
+          <p id="plugin-warnings" class="notice" role="status" hidden></p>
+        </section>
+      </div>
+      <dialog id="template-details" class="template-details" aria-labelledby="template-detail-name">
+        <div class="template-drawer-content">
+          <div class="template-drawer-actions">
+            <button id="close-template" class="button secondary" type="button" autofocus>关闭</button>
+          </div>
+          <div aria-live="polite">
+            <p id="template-detail-type" class="template-detail-type"></p>
+            <h2 id="template-detail-name"></h2>
+            <p id="template-detail-description" class="template-detail-description"></p>
+          </div>
+          <dl class="template-facts">
+            <div><dt>状态</dt><dd id="template-detail-status"></dd></div>
+            <div id="template-detail-base-row" hidden><dt>基础玩法</dt><dd id="template-detail-base"></dd></div>
+            <div id="template-detail-file-row" hidden><dt>插件文件</dt><dd id="template-detail-file"></dd></div>
+            <div id="template-detail-html-row" hidden><dt>HTML 文件</dt><dd id="template-detail-html"></dd></div>
+          </dl>
+          <div id="template-detail-defaults" class="template-defaults" hidden>
+            <h3>默认设定</h3>
+            <p></p>
+          </div>
+          <div class="template-detail-actions">
+            <button id="use-template" class="button primary" type="button" disabled>前往使用</button>
+            <button id="toggle-template" class="button secondary" type="button" hidden></button>
+            <button id="export-template-plugin" class="button secondary" type="button" hidden>导出 JAR</button>
+            <button id="edit-template" class="button secondary" type="button" aria-haspopup="dialog" hidden>编辑并重新打包</button>
+          </div>
+          <p id="plugin-status" class="hint feedback" role="status"></p>
+        </div>
+      </dialog>
+      <dialog id="template-creator" class="modal template-guide" aria-labelledby="template-creator-title">
+        <div class="modal-content">
+          <header class="template-guide-header">
+            <h2 id="template-creator-title">创建模板</h2>
+            <button id="close-template-creator" class="button secondary" type="button">取消</button>
+          </header>
+          <form id="template-creator-form" class="template-creator-form">
+            <div class="field">
+              <label for="new-template-html">HTML 文件（可选）</label>
+              <div class="template-file-picker">
+                <input id="new-template-html" type="file" accept=".html,.htm" aria-describedby="new-template-html-hint" autofocus>
+                <button id="remove-template-html" class="button secondary" type="button" hidden>移除</button>
+              </div>
+              <p id="existing-template-html" class="hint" hidden></p>
+              <p id="new-template-html-hint" class="hint">支持 UTF-8 编码的 HTML，最大 256 KB。使用 AI 生成时，文件内容会发送给当前在线模型。</p>
+              <button id="describe-template-html" class="button secondary template-analyze" type="button" disabled>根据 HTML 用 AI 生成模板</button>
+            </div>
+            <div class="field">
+              <label for="new-template-name">模板名称</label>
+              <input id="new-template-name" name="name" type="text" maxlength="60" placeholder="例如：地下遗迹迷宫" required>
+            </div>
+            <div class="field">
+              <label for="new-template-description">玩法简介</label>
+              <input id="new-template-description" name="description" type="text" maxlength="240" placeholder="例如：在遗迹中寻找钥匙，避开墙壁并抵达出口。" required>
+            </div>
+            <div class="field">
+              <label for="new-template-defaults">默认设定</label>
+              <textarea id="new-template-defaults" name="defaults" maxlength="1500" placeholder="写下每次生成时可复用的主题、场景、难度或目标。" required></textarea>
+              <p class="hint">在线模型会用这些设定补充游戏描述。</p>
+            </div>
+            <button id="save-new-template" class="button primary" type="submit">生成插件 JAR</button>
+            <p id="template-creator-status" class="hint feedback" role="status"></p>
+          </form>
+        </div>
+      </dialog>
+      <dialog id="template-guide" class="modal template-guide" aria-labelledby="template-guide-title">
+        <div class="modal-content">
+          <header class="template-guide-header">
+            <h2 id="template-guide-title">模板指南</h2>
+            <form method="dialog">
+              <button class="button secondary" type="submit" autofocus>关闭</button>
+            </form>
+          </header>
+          <section aria-labelledby="template-purpose-title">
+            <h3 id="template-purpose-title">模板的作用</h3>
+            <p>玩法模板规定关卡数据、通关条件和游戏逻辑。模型按模板的 JSON Schema 生成关卡，模板先校验关卡，再把数据填入自带的 HTML。网格迷宫会检查玩家能否拿到钥匙并抵达出口。</p>
+            <p>空模板在在线模式下由模型直接生成完整 HTML，程序检查文档格式，玩法可通过试玩确认。</p>
+          </section>
+          <section aria-labelledby="template-create-title">
+            <h3 id="template-create-title">如何创建模板</h3>
+            <p>点「创建模板」可手动填写模板资料，也可选择 HTML 后让 AI 从源码提取玩法和默认设定。确认资料后可生成可分享的插件 JAR。开发带独立校验的玩法时，可以实现 Java 模板接口。</p>
+            <ol class="template-guide-steps">
+              <li>以 <code>plugins/grid-maze</code> 为起点创建 Maven 模块，依赖 <code>template-spi</code>，并为新模板设置唯一的 ID。</li>
+              <li>实现 <code>GameTemplate</code>。在 <code>descriptor()</code> 中提供名称、简介、关卡 Schema 和示例。可用 <code>generationGuide()</code> 补充生成页的玩法、通关条件、验证方式和输入提示。</li>
+              <li>在 <code>validate()</code> 中校验关卡，在 <code>render()</code> 中返回可玩的 HTML。网格迷宫将 <code>schema.json</code>、<code>example.json</code> 和 <code>game.html</code> 放在资源目录中。</li>
+              <li>在 <code>src/main/resources/META-INF/services/com.gameforge.spi.GameTemplate</code> 中填写实现类的全限定名，再打包成 JAR。</li>
+              <li>将 JAR 放进插件目录，回到模板管理页刷新并启用，再前往生成页试玩。</li>
+            </ol>
+            <p class="hint">在项目根目录运行以下命令，可打包现有的网格迷宫示例。</p>
+            <pre><code>mvn -f engine/pom.xml -pl template-spi -am install
+mvn -f plugins/grid-maze/pom.xml package</code></pre>
+          </section>
+        </div>
+      </dialog>
+      <p id="plugin-list-status" class="hint feedback" role="status"></p>
+      <template id="template-card">
+        <button type="button" class="template-card" aria-pressed="false" aria-haspopup="dialog" aria-controls="template-details">
+          <span class="template-card-cover" aria-hidden="true"><span class="template-card-icon"></span></span>
+          <span class="template-card-body">
+            <span class="template-card-name"></span>
+            <span class="template-card-status"></span>
+          </span>
+        </button>
+      </template>
+    </section>
+
+    <section id="page-games" role="tabpanel" aria-labelledby="tab-games" hidden>
+      <header class="page-heading heading-with-actions">
+        <div>
+          <h1>游戏库</h1>
+          <p>打开已生成的游戏，或把 HTML 放进 <code>games</code> 后刷新。</p>
+        </div>
+        <div class="page-actions">
+          <button id="refresh-games" class="button secondary" type="button">刷新</button>
+          <button id="open-games" class="button secondary" type="button">打开游戏目录</button>
+        </div>
+      </header>
+      <div id="games-grid" class="games-grid" role="list" aria-label="游戏列表"></div>
+      <div id="games-empty" class="empty" role="status"><p>正在读取游戏库…</p></div>
+      <p id="games-status" class="hint feedback" role="status"></p>
+      <template id="game-card">
+        <article class="game-card" role="listitem">
+          <div class="game-card-cover" aria-hidden="true"><span class="game-card-icon"></span></div>
+          <div class="game-card-body">
+            <h2 class="game-card-name"></h2>
+            <time class="hint game-card-date"></time>
+            <div class="game-card-actions">
+              <button type="button" class="button secondary game-card-play">试玩</button>
+              <button type="button" class="button secondary rename-game" aria-haspopup="dialog">重命名</button>
+            </div>
+          </div>
+        </article>
+      </template>
+    </section>
+
+    <section id="page-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+      <header class="page-heading">
+        <h1>我的设置</h1>
+        <p>保存常用模型配置，按需切换生成模型。</p>
+      </header>
+      <div class="settings-grid">
+        <section class="panel appearance-panel" aria-labelledby="appearance-title">
+          <h2 id="appearance-title">外观</h2>
+          <div class="appearance-setting">
+            <label for="page-theme">页面配色</label>
+            <select id="page-theme">
+              <option value="light">浅色</option>
+              <option value="dark">深色</option>
+            </select>
+          </div>
+        </section>
+        <section class="panel" aria-labelledby="model-title">
+          <h2 id="model-title">新增模型配置</h2>
+          <form id="settings-form">
+            <fieldset id="model-fields" disabled>
+              <div class="model-fields">
+                <div class="field">
+                  <label for="model-format">接口格式</label>
+                  <select id="model-format">
+                    <option value="openai">OpenAI 兼容</option>
+                    <option value="anthropic">Anthropic</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="profile-name">配置名称</label>
+                  <input id="profile-name" type="text" maxlength="80" placeholder="例如：我的开发模型" required>
+                </div>
+                <div class="field model-field-wide">
+                  <label for="model-url">供应商地址</label>
+                  <input id="model-url" type="url" maxlength="500" placeholder="https://api.openai.com/v1/" required>
+                </div>
+                <div class="field">
+                  <label for="model-name">模型名称</label>
+                  <input id="model-name" type="text" maxlength="120" placeholder="gpt-4.1-mini" required>
+                </div>
+                <div class="field">
+                  <label for="model-key">API Key</label>
+                  <input id="model-key" type="password" maxlength="500" autocomplete="off" spellcheck="false" required>
+                  <p id="edit-key-hint" class="hint" hidden>留空可保留已有密钥。更换地址或接口格式时，请填写密钥。</p>
+                </div>
+                <div class="model-field-wide page-actions">
+                  <button id="save-settings" class="button primary" type="submit">保存配置</button>
+                  <button id="cancel-model-edit" class="button secondary" type="button" hidden>取消编辑</button>
+                </div>
+              </div>
+            </fieldset>
+            <p id="settings-status" class="hint feedback" role="status"></p>
+          </form>
+        </section>
+        <section class="panel" aria-labelledby="profiles-title">
+          <div class="profile-list-heading">
+            <h2 id="profiles-title">已保存的配置</h2>
+            <span id="profile-count" class="hint"></span>
+          </div>
+          <div class="profile-slot local-profile">
+            <div>
+              <h3>本地示例</h3>
+              <p class="hint">离线使用模板自带的示例。</p>
+            </div>
+            <button id="use-local-model" type="button" class="button secondary" disabled>使用</button>
+          </div>
+          <div id="model-profiles" class="profile-list" role="list" aria-label="已保存的模型配置"></div>
+          <p id="profiles-empty" class="hint">正在读取配置…</p>
+          <p id="profile-status" class="hint feedback" role="status"></p>
+        </section>
+      </div>
+      <template id="model-profile-slot">
+        <article class="profile-slot" role="listitem">
+          <div>
+            <h3 class="profile-name"></h3>
+            <p class="hint profile-model"></p>
+            <p class="hint profile-address"></p>
+            <p class="hint profile-key"></p>
+          </div>
+          <div class="profile-actions">
+            <button type="button" class="button secondary profile-use"></button>
+            <button type="button" class="button secondary profile-test">测试连接</button>
+            <button type="button" class="button secondary profile-edit">编辑</button>
+            <button type="button" class="button secondary profile-delete" aria-haspopup="dialog">删除</button>
+          </div>
+        </article>
+      </template>
+    </section>
+  </main>
+  <div id="task-menu" class="task-menu" popover role="menu" aria-label="任务操作">
+    <button id="task-menu-rename" type="button" role="menuitem" tabindex="-1">重命名</button>
+    <button id="task-menu-delete" type="button" role="menuitem" tabindex="-1">删除</button>
+  </div>
+  <dialog id="delete-task-dialog" class="modal name-modal" aria-labelledby="delete-task-title" aria-describedby="delete-task-description">
+    <form id="delete-task-form" class="modal-content">
+      <h2 id="delete-task-title">删除任务</h2>
+      <p id="delete-task-description" class="hint field"></p>
+      <p id="delete-task-status" class="hint feedback" role="status"></p>
+      <div class="name-modal-actions">
+        <button id="cancel-task-delete" class="button secondary" type="button" autofocus>取消</button>
+        <button class="button primary" type="submit">删除任务</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="delete-model-dialog" class="modal name-modal" aria-labelledby="delete-model-title">
+    <form class="modal-content" method="dialog">
+      <h2 id="delete-model-title">删除模型配置</h2>
+      <p id="delete-model-description" class="hint field"></p>
+      <div class="name-modal-actions">
+        <button class="button secondary" value="cancel" autofocus>取消</button>
+        <button class="button primary" value="delete">删除配置</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="task-name-dialog" class="modal name-modal" aria-labelledby="task-name-title">
+    <form id="task-name-form" class="modal-content">
+      <h2 id="task-name-title">新建任务</h2>
+      <div class="field">
+        <label for="task-name">任务名称</label>
+        <input id="task-name" type="text" maxlength="80" required autofocus>
+        <p id="task-name-status" class="hint feedback" role="status"></p>
+      </div>
+      <div class="name-modal-actions">
+        <button id="cancel-task-name" class="button secondary" type="button">取消</button>
+        <button id="save-task-name" class="button primary" type="submit">创建任务</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="rename-game-dialog" class="modal name-modal" aria-labelledby="rename-game-title">
+    <form id="rename-game-form" class="modal-content">
+      <h2 id="rename-game-title">重命名游戏</h2>
+      <div class="field">
+        <label for="game-display-name">展示名称</label>
+        <input id="game-display-name" type="text" maxlength="80" required autofocus>
+        <p id="rename-game-status" class="hint feedback" role="status"></p>
+      </div>
+      <div class="name-modal-actions">
+        <button id="cancel-game-rename" class="button secondary" type="button">取消</button>
+        <button class="button primary" type="submit">保存名称</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

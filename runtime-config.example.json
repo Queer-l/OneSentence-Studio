@@ -1,0 +1,6 @@
+{
+  "modelMode": "mock",
+  "modelBaseUrl": "https://api.openai.com/v1/",
+  "modelName": "gpt-4.1-mini",
+  "enabledPlugins": ["grid-maze.jar"]
+}

@@ -1,0 +1,66 @@
+# 一句话游戏工坊
+
+游戏策划可以输入一句描述，生成可离线打开的单文件 HTML 游戏。Electron 提供桌面界面，Java 负责生成和校验，玩法模板还会提供通关路线。
+
+## 启动
+
+在本目录使用 PowerShell。需要 Node.js 22 或更新版本、JDK 21 或更新版本（带 javac）和 Maven 3.9。安装依赖时需要访问 npm 和 Maven 仓库。
+
+```powershell
+npm.cmd ci
+npm.cmd run build:engine
+npm.cmd start
+```
+
+如果当前目录的依赖与引擎已经构建好，直接运行 `npm.cmd start`。在「生成」页可以选一个示例，或直接输入玩法描述，然后按 Enter 发送。Shift+Enter 可以换行。生成后，可从对应消息试玩、另存 HTML，或点「保存到游戏库」将游戏加入项目的 `games/`。
+
+左侧可新建和切换任务。消息、草稿和模板选择保存在本地。在线模式下，继续使用同一模板生成时，会附带当前任务中该模板最近四条成功生成的需求。
+
+## 游戏库
+
+「游戏库」打开时重新扫描 `games/`，按修改时间展示其中的 HTML 文件。可以从卡片直接试玩。手动放入 `.html` 或 `.htm` 文件后，点击「刷新」即可显示。游戏文件会保留在本地，重启应用后仍可读取。
+
+任务成果和游戏库的「试玩」会打开应用内预览。预览窗口下方列出运行期间发现的控制台错误与资源加载失败，点击「重新加载」可重新检查。预览支持内嵌资源和游戏文件所在目录内的本地资源。
+
+## 本地示例与在线生成
+
+未指定玩法时使用「空模板（自由生成）」。在线模式下，空模板根据描述生成完整 HTML，只检查输出格式，玩法可在导出后试玩。初次构建使用本地示例模式，各模板均提供固定示例，空模板自带「点星星」示例。
+
+选择玩法模板后，生成页会显示玩法、通关条件和校验方式，输入框会提示可填写的主题与细节。插件可以通过 `GameTemplate.generationGuide()` 提供这些说明。
+
+在「模板管理」点「创建模板」，可手动填写名称、简介和默认设定。也可选择 HTML 后点「根据 HTML 用 AI 生成模板」，将源码发送给当前在线模型，自动填入可编辑的模板资料。确认后点击「生成插件 JAR」，应用会将插件保存到 `runtime/plugins/` 并自动启用。点插件详情里的「导出 JAR」可保存副本。将文件复制到另一台运行新版应用的电脑的插件目录，刷新并启用即可使用。
+
+在自建模板的详情中选择「编辑并重新打包」，可修改名称、玩法简介、默认设定，并保留、替换或移除已有 HTML。保存后可导出更新后的 JAR。
+
+新建模板采用空模板的自由生成流程。上传的 UTF-8 HTML 文件（最大 256 KB）会打包在 JAR 中并用作导出页面，脚本可通过 `window.gameForgeLevel` 读取生成数据。请将样式、脚本和资源内嵌到页面中。未上传文件时，在线模型根据描述和默认设定生成页面，本地模式提供「点星星」示例。
+
+按输入定制关卡时，打开顶栏「我的」，选择 OpenAI 兼容或 Anthropic，填写配置名称、供应商地址、模型名称和 API Key。每次保存会新增一套配置，在列表点「使用」即可切换。API Key 由操作系统加密。OpenAI 兼容接口使用 `chat/completions` 和 `json_object`，Anthropic 使用 Messages API。旧版在线配置仍可通过 `GAMEFORGE_MODEL_API_KEY` 使用。命令行直接调用在线模型时仍从该环境变量读取密钥。
+
+已保存的模型配置支持「测试连接」「编辑」和「删除」。连接测试会向该模型发送一次实际请求。编辑时留空 API Key 可沿用同一供应商地址和接口格式下的已有密钥。删除当前配置时会切回本地示例。
+
+## 安装独立模板
+
+点击解谜随核心构建。网格迷宫只依赖公开的 `GameTemplate` SPI，单独构建为 `grid-maze.jar`。
+
+```powershell
+mvn -f engine/pom.xml -pl template-spi -am install
+mvn -f plugins/grid-maze/pom.xml package
+```
+
+在「模板管理」中打开插件目录，将 `plugins/grid-maze/target/grid-maze.jar` 放入并刷新。点击模板卡片查看玩法介绍，在右侧启用或停用插件。生成页会同步更新模板列表。插件加载失败时，页面会显示原因。`npm.cmd run build:engine` 会复制两个 JAR，并在配置文件不存在时写入示例配置。
+
+## 命令行验证
+
+```powershell
+' {"action":"listTemplates"} ' | java -jar runtime/gameforge.jar --home runtime --out out
+' {"action":"generate","templateId":"escape","prompt":"Escape room"} ' | java -jar runtime/gameforge.jar --home runtime --out out
+```
+
+第二条命令生成 `out/game.html`。直接使用命令行提交非 ASCII 内容时，请确保标准输入采用 UTF-8。桌面应用已经按 UTF-8 传递。
+
+## 工程目录
+
+- `desktop/` 存放 Electron 界面和主进程。
+- `engine/` 存放 Java CLI、生成核心、公开 SPI 和内置点击解谜模板。
+- `plugins/grid-maze/` 存放独立迷宫模板。
+- `docs/DESIGN.docx` 存放初版设计。当前工程使用已安装的 Maven，命令见本文。

@@ -1,0 +1,7 @@
+node_modules/
+target/
+runtime/
+out/
+/games/
+.env
+*.log

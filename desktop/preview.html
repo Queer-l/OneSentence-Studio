@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'">
+  <title>试玩预览</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="preview.css">
+  <script src="preview.js" defer></script>
+</head>
+<body>
+  <header class="preview-toolbar">
+    <h1 id="preview-title">试玩预览</h1>
+    <button id="reload-preview" class="button secondary" type="button">重新加载</button>
+  </header>
+  <section class="preview-diagnostics" aria-labelledby="diagnostics-title">
+    <h2 id="diagnostics-title">试玩检查</h2>
+    <p id="preview-status" class="hint" role="status">正在加载…</p>
+    <ul id="preview-issues"></ul>
+  </section>
+</body>
+</html>

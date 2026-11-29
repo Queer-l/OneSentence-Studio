@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "title", "description", "flags", "actions", "winFlag"],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "title": {"type": "string", "minLength": 1, "maxLength": 60},
+    "description": {"type": "string", "minLength": 1, "maxLength": 240},
+    "winFlag": {"$ref": "#/$defs/id"},
+    "flags": {
+      "type": "array", "minItems": 1, "maxItems": 12,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["id", "label", "item"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "label": {"type": "string", "minLength": 1, "maxLength": 45},
+          "item": {"type": "boolean"}
+        }
+      }
+    },
+    "actions": {
+      "type": "array", "minItems": 1, "maxItems": 16,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "label", "requires", "grants", "text", "blockedText"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "label": {"type": "string", "minLength": 1, "maxLength": 45},
+          "requires": {"type": "array", "maxItems": 12, "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+          "grants": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+          "text": {"type": "string", "minLength": 1, "maxLength": 120},
+          "blockedText": {"type": "string", "minLength": 1, "maxLength": 120}
+        }
+      }
+    }
+  },
+  "$defs": {"id": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$"}}
+}

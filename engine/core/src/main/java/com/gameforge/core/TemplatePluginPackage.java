@@ -1,0 +1,168 @@
+package com.gameforge.core;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.gameforge.spi.GameTemplate;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
+import java.util.jar.JarOutputStream;
+
+public final class TemplatePluginPackage {
+    private static final String METADATA = "META-INF/gameforge-template.json";
+    private static final String HTML = "game.html";
+    private static final String BASE = "base.jar";
+    private static final int MAX_HTML_BYTES = 256 * 1024;
+    private static final int MAX_BASE_BYTES = 32 * 1024 * 1024;
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    public record Metadata(int formatVersion, String id, String name, String description,
+                    String baseId, String defaults, String htmlName) {
+        EngineConfig.CustomTemplateDefinition definition(JarFile jar) throws IOException {
+            var html = htmlName == null ? null : new EngineConfig.TemplateHtml(
+                    htmlName, new String(read(jar, HTML, MAX_HTML_BYTES), StandardCharsets.UTF_8));
+            return new EngineConfig.CustomTemplateDefinition(id, name, description, baseId, defaults, html);
+        }
+    }
+
+    private TemplatePluginPackage() {}
+
+    public static Map<String, Metadata> list(Path directory) throws IOException {
+        var packages = new LinkedHashMap<String, Metadata>();
+        if (!Files.isDirectory(directory)) return packages;
+        try (var files = Files.list(directory)) {
+            for (Path file : files.filter(Files::isRegularFile)
+                    .filter(path -> path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".jar")).toList()) {
+                try (var jar = new JarFile(file.toFile())) {
+                    var metadata = metadata(jar);
+                    if (metadata != null) packages.put(file.getFileName().toString(), metadata);
+                } catch (IOException ignored) {
+                }
+            }
+        }
+        return packages;
+    }
+
+    public static String write(TemplateRegistry registry, EngineConfig.CustomTemplateDefinition definition,
+                               Path plugins, Path output) {
+        checkDefinition(definition);
+        var base = registry.entries().get(definition.baseId());
+        if (base == null || base.template() instanceof CustomTemplate) {
+            throw new GenerationException("INVALID_BASE_TEMPLATE", "基础模板不可用，请重新选择。");
+        }
+
+        String filename = definition.id() + ".jar";
+        try {
+            byte[] baseBytes = null;
+            if (base.pluginFile() != null) {
+                try (var input = Files.newInputStream(plugins.resolve(base.pluginFile()))) {
+                    baseBytes = input.readNBytes(MAX_BASE_BYTES + 1);
+                }
+                if (baseBytes.length > MAX_BASE_BYTES) {
+                    throw new GenerationException("PLUGIN_PACKAGE_FAILED", "基础插件文件超过 32 MB。");
+                }
+            }
+            writePackage(definition, baseBytes, output.resolve(filename));
+            return filename;
+        } catch (IOException exception) {
+            throw new GenerationException("PLUGIN_PACKAGE_FAILED", "无法生成模板插件 JAR。");
+        }
+    }
+
+    public static void rewrite(Path source, Path output, String name, String description, String defaults,
+                               EngineConfig.TemplateHtml html, boolean keepHtml) {
+        try (var jar = new JarFile(source.toFile())) {
+            var metadata = metadata(jar);
+            if (metadata == null) throw new GenerationException("INVALID_TEMPLATE", "此 JAR 没有可编辑的模板资料。");
+            var previous = metadata.definition(jar);
+            var next = new EngineConfig.CustomTemplateDefinition(previous.id(), name, description,
+                    previous.baseId(), defaults, keepHtml ? previous.html() : html);
+            checkDefinition(next);
+            byte[] base = jar.getJarEntry(BASE) == null ? null : read(jar, BASE, MAX_BASE_BYTES);
+            writePackage(next, base, output.resolve(source.getFileName()));
+        } catch (IOException exception) {
+            throw new GenerationException("PLUGIN_PACKAGE_FAILED", "无法读取或重新打包模板 JAR。");
+        }
+    }
+
+    private static void writePackage(EngineConfig.CustomTemplateDefinition definition, byte[] base, Path target)
+            throws IOException {
+        var html = definition.html();
+        var metadata = new Metadata(1, definition.id(), definition.name(), definition.description(),
+                definition.baseId(), definition.defaults(), html == null ? null : html.name());
+        Files.createDirectories(target.getParent());
+        try (var jar = new JarOutputStream(Files.newOutputStream(target))) {
+            put(jar, METADATA, JSON.writeValueAsBytes(metadata));
+            if (html != null) put(jar, HTML, html.source().getBytes(StandardCharsets.UTF_8));
+            if (base != null) put(jar, BASE, base);
+        }
+    }
+
+    private static Metadata metadata(JarFile jar) throws IOException {
+        if (jar.getJarEntry(METADATA) == null) return null;
+        var metadata = JSON.readValue(read(jar, METADATA, 32 * 1024), Metadata.class);
+        if (metadata == null || metadata.formatVersion() != 1) {
+            throw new IOException("模板包格式不受支持");
+        }
+        return metadata;
+    }
+
+    static CustomTemplate read(JarFile jar, TemplateRegistry registry) throws IOException {
+        var metadata = metadata(jar);
+        if (metadata == null) return null;
+        var definition = metadata.definition(jar);
+        checkDefinition(definition);
+        GameTemplate base;
+        if (jar.getJarEntry(BASE) != null) {
+            base = registry.loadEmbeddedBase(read(jar, BASE, MAX_BASE_BYTES), definition.baseId());
+        } else {
+            var entry = registry.entries().get(definition.baseId());
+            if (entry == null || entry.pluginFile() != null || entry.template() instanceof CustomTemplate) {
+                throw new IOException("模板包缺少基础玩法");
+            }
+            base = entry.template();
+        }
+        return new CustomTemplate(definition, base);
+    }
+
+    private static void checkDefinition(EngineConfig.CustomTemplateDefinition definition) {
+        if (definition == null || !text(definition.id(), 40) || !definition.id().matches("[a-z][a-z0-9-]*")
+                || !text(definition.baseId(), 40) || !text(definition.name(), 60)
+                || !text(definition.description(), 240) || !text(definition.defaults(), 1500)) {
+            throw new GenerationException("INVALID_TEMPLATE", "模板信息不完整或格式有误。");
+        }
+        var html = definition.html();
+        if (html != null && (!text(html.name(), 255) || html.source() == null || html.source().isBlank()
+                || html.source().getBytes(StandardCharsets.UTF_8).length > MAX_HTML_BYTES)) {
+            throw new GenerationException("INVALID_TEMPLATE_HTML", "HTML 文件为空或超过 256 KB。");
+        }
+    }
+
+    private static boolean text(String value, int maxLength) {
+        return value != null && !value.isBlank() && value.length() <= maxLength;
+    }
+
+    private static void put(JarOutputStream jar, String entry, byte[] bytes) throws IOException {
+        jar.putNextEntry(new JarEntry(entry));
+        jar.write(bytes);
+        jar.closeEntry();
+    }
+
+    private static byte[] read(JarFile jar, String name, int limit) throws IOException {
+        var entry = jar.getJarEntry(name);
+        if (entry == null || entry.isDirectory() || entry.getSize() > limit) {
+            throw new IOException("模板包文件缺失或过大：" + name);
+        }
+        try (var input = jar.getInputStream(entry)) {
+            byte[] bytes = input.readNBytes(limit + 1);
+            if (bytes.length > limit) throw new IOException("模板包文件过大：" + name);
+            return bytes;
+        }
+    }
+}

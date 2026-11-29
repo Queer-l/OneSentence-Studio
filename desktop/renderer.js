@@ -1,0 +1,1164 @@
+'use strict';
+
+const byId = (id) => document.getElementById(id);
+const form = byId('form');
+const prompt = byId('prompt');
+const freePromptHint = prompt.placeholder;
+const template = byId('template');
+const button = byId('generate');
+const modeIndicator = byId('mode');
+const tasks = restoreTasks();
+let activeTask = tasks.items.find((task) => task.id === tasks.activeId) || tasks.items[0];
+let templates = [];
+let templatePackages = {};
+let busy = false;
+let ready = false;
+let templateRequest = 0;
+let pluginBusy = false;
+let catalog = [];
+let selectedTemplate = null;
+let settingsReady = false;
+let settingsBusy = false;
+
+function updateForm() {
+  byId('count').textContent = prompt.value.length + ' / 500';
+  button.disabled = !activeTask || busy || !ready || !prompt.value.trim();
+  button.setAttribute('aria-label', busy ? '正在生成' : '发送生成请求');
+}
+
+function updateTemplateGuide() {
+  const current = templates.find((item) => item.id === template.value && item.id !== 'blank');
+  byId('template-info').hidden = !current;
+  if (!current) {
+    prompt.placeholder = freePromptHint;
+    return;
+  }
+  const guide = current.generationGuide;
+  byId('guide-gameplay').textContent = guide?.gameplay || current.description;
+  byId('guide-win-row').hidden = !guide?.winCondition;
+  byId('guide-win').textContent = guide?.winCondition || '';
+  byId('guide-validation').textContent = guide?.validation || '检查关卡数据格式，再执行该模板提供的校验。';
+  prompt.placeholder = guide?.promptHint || '填写游戏主题、场景和希望出现的细节。';
+}
+
+async function loadTemplates() {
+  const request = ++templateRequest;
+  try {
+    const result = await window.forge.templates();
+    if (request !== templateRequest) return;
+    if (!result.ok) {
+      modeIndicator.textContent = '引擎不可用';
+      modeIndicator.dataset.state = 'error';
+      feedback('generation-notice', result.message, true);
+      ready = false;
+      updateForm();
+      return;
+    }
+    if (!ready) feedback('generation-notice', '');
+    templates = result.templates;
+    templatePackages = result.packages || {};
+    ready = true;
+    const offline = result.modelMode === 'mock';
+    modeIndicator.textContent = offline ? '本地示例模式' : '在线模型模式';
+    modeIndicator.dataset.state = offline ? 'local' : 'online';
+    const notes = byId('warnings');
+    notes.textContent = (result.warnings || []).join('　');
+    notes.hidden = !notes.textContent;
+    const pluginWarnings = byId('plugin-warnings');
+    pluginWarnings.textContent = notes.textContent;
+    pluginWarnings.hidden = notes.hidden;
+
+    template.options.length = 1;
+    byId('samples').replaceChildren();
+    for (const item of templates) {
+      if (item.id !== 'blank') template.add(new Option(item.name, item.id));
+      const sample = document.createElement('button');
+      sample.type = 'button';
+      sample.textContent = item.id === 'blank' ? '点星星' : item.name;
+      sample.addEventListener('click', () => {
+        prompt.value = item.examplePrompt;
+        selectTaskTemplate(item.id);
+        prompt.focus();
+      });
+      byId('samples').append(sample);
+    }
+    showTaskComposer();
+  } catch {
+    if (request !== templateRequest) return;
+    modeIndicator.textContent = '引擎不可用';
+    modeIndicator.dataset.state = 'error';
+    feedback('generation-notice', '无法连接生成引擎。', true);
+    ready = false;
+    updateForm();
+  }
+}
+
+function feedback(id, message, isError = false) {
+  const status = byId(id);
+  status.textContent = message;
+  status.dataset.error = String(isError);
+}
+
+const builtinCard = {
+  key: 'builtin:escape', name: '点击解谜', status: '始终可用', artwork: 'escape',
+  templateId: 'escape',
+  description: '点击场景物件、拾取道具，满足条件后通关。'
+};
+const bundledMaze = {
+  name: '网格迷宫', description: '用方向键移动，避开墙壁，拾取钥匙后抵达出口。'
+};
+const templateGrid = byId('template-grid');
+const templateDetails = byId('template-details');
+const useTemplate = byId('use-template');
+const toggleTemplate = byId('toggle-template');
+const exportTemplatePlugin = byId('export-template-plugin');
+const editTemplateButton = byId('edit-template');
+
+function renderCatalog(plugins, customTemplates) {
+  const blank = templates.find((item) => item.id === 'blank');
+  const builtins = blank ? [{
+    key: 'builtin:blank', templateId: blank.id, name: blank.name,
+    description: blank.description, status: '始终可用'
+  }, builtinCard] : [builtinCard];
+  catalog = [...builtins, ...plugins.map((plugin) => {
+    const loaded = ready && templates.find((item) => item.pluginFile === plugin.name);
+    const maze = plugin.name === 'grid-maze.jar' || loaded?.id === 'grid-maze';
+    const packageInfo = templatePackages[plugin.name];
+    const details = loaded || packageInfo || (maze ? bundledMaze : null);
+    const status = !plugin.installed ? '文件缺失'
+      : !plugin.enabled ? '已停用'
+      : ready && !loaded ? '加载失败'
+      : '已启用';
+    return {
+      key: 'plugin:' + plugin.name,
+      templateId: loaded?.id,
+      name: details?.name || plugin.name,
+      description: details?.description || '插件可用后会在这里显示玩法介绍。',
+      baseName: loaded?.baseName,
+      defaults: details?.defaults,
+      htmlName: details?.htmlName,
+      artwork: maze ? 'maze' : 'plugin',
+      editable: Boolean(packageInfo),
+      status,
+      plugin
+    };
+  }), ...customTemplates.map((definition) => ({
+    key: 'custom:' + definition.id,
+    templateId: definition.id,
+    name: definition.name,
+    description: definition.description,
+    defaults: definition.defaults,
+    htmlName: definition.htmlName,
+    editable: true,
+    baseName: templates.find((item) => item.id === definition.baseId)?.name || definition.baseId,
+    status: templates.some((item) => item.id === definition.id) ? '可用' : '基础玩法不可用'
+  }))];
+
+  const focused = document.activeElement?.dataset.templateKey;
+  const cards = catalog.map((item) => {
+    const card = byId('template-card').content.firstElementChild.cloneNode(true);
+    card.dataset.templateKey = item.key;
+    if (item.artwork) card.dataset.artwork = item.artwork;
+    card.querySelector('.template-card-name').textContent = item.name;
+    card.querySelector('.template-card-status').textContent = item.status;
+    card.addEventListener('click', () => {
+      selectedTemplate = item.key;
+      renderTemplateDetails();
+      templateDetails.showModal();
+    });
+    return card;
+  });
+  templateGrid.replaceChildren(...cards);
+  if (focused) cards.find((card) => card.dataset.templateKey === focused)?.focus();
+}
+
+function renderTemplateDetails() {
+  const item = catalog.find((entry) => entry.key === selectedTemplate);
+  for (const card of templateGrid.children) {
+    card.setAttribute('aria-pressed', String(Boolean(item) && card.dataset.templateKey === selectedTemplate));
+  }
+  if (!item) {
+    if (templateDetails.open) templateDetails.close();
+    return;
+  }
+  const plugin = item.plugin;
+  byId('template-detail-type').textContent = plugin ? '独立插件' : item.baseName ? '自定义模板' : '内置模板';
+  byId('template-detail-name').textContent = item.name;
+  byId('template-detail-description').textContent = item.description;
+  byId('template-detail-status').textContent = item.status;
+  byId('template-detail-base-row').hidden = !item.baseName;
+  byId('template-detail-base').textContent = item.baseName || '';
+  const defaults = byId('template-detail-defaults');
+  defaults.hidden = !item.defaults;
+  defaults.querySelector('p').textContent = item.defaults || '';
+  byId('template-detail-file-row').hidden = !plugin;
+  byId('template-detail-file').textContent = plugin?.name || '';
+  byId('template-detail-html-row').hidden = !item.htmlName;
+  byId('template-detail-html').textContent = item.htmlName || '';
+  useTemplate.disabled = pluginBusy || busy || !ready || !templates.some((entry) => entry.id === item.templateId);
+  toggleTemplate.hidden = !plugin;
+  toggleTemplate.disabled = pluginBusy || !plugin || (!plugin.installed && !plugin.enabled);
+  toggleTemplate.textContent = plugin?.enabled ? '停用插件' : '启用插件';
+  exportTemplatePlugin.hidden = !plugin?.installed;
+  editTemplateButton.hidden = !item.editable;
+  editTemplateButton.disabled = pluginBusy || !ready;
+}
+
+byId('close-template').addEventListener('click', () => templateDetails.close());
+templateDetails.addEventListener('click', (event) => {
+  if (event.target === templateDetails) templateDetails.close();
+});
+templateDetails.addEventListener('close', () => {
+  if (templateDetails.open) return;
+  const card = Array.from(templateGrid.children).find((item) => item.dataset.templateKey === selectedTemplate);
+  selectedTemplate = null;
+  renderTemplateDetails();
+  feedback('plugin-status', '');
+  if (!byId('page-templates').hidden) card?.focus();
+});
+
+async function refreshPlugins(change) {
+  if (pluginBusy) return;
+  pluginBusy = true;
+  byId('refresh-plugins').disabled = true;
+  byId('open-template-creator').disabled = true;
+  toggleTemplate.disabled = true;
+  useTemplate.disabled = true;
+  editTemplateButton.disabled = true;
+  feedback('plugin-status', '');
+  feedback('plugin-list-status', '');
+  let message = '';
+  let failed = false;
+  try {
+    if (change) {
+      const result = await window.forge.togglePlugin(change);
+      if (!result.ok) {
+        message = result.message;
+        failed = true;
+        return;
+      }
+    }
+    const [result] = await Promise.all([window.forge.plugins(), loadTemplates()]);
+    if (!result.ok) {
+      message = result.message;
+      failed = true;
+      return;
+    }
+    renderCatalog(result.plugins, result.customTemplates || []);
+    if (change && ready) {
+      message = change.enabled ? '已保存启用设置。' : '已停用插件。';
+    }
+  } catch {
+    message = '无法更新模板列表。';
+    failed = true;
+  } finally {
+    pluginBusy = false;
+    byId('refresh-plugins').disabled = false;
+    byId('open-template-creator').disabled = !ready;
+    renderTemplateDetails();
+    if (failed && !catalog.length) {
+      templateGrid.firstElementChild.textContent = '模板加载失败，请刷新。';
+    }
+    feedback(templateDetails.open ? 'plugin-status' : 'plugin-list-status', message, failed);
+  }
+}
+
+useTemplate.addEventListener('click', () => {
+  const item = catalog.find((entry) => entry.key === selectedTemplate);
+  if (!item || useTemplate.disabled) return;
+  activate(byId('tab-generate'));
+  if (!activeTask) {
+    openTaskNameDialog(null, item.templateId);
+    return;
+  }
+  selectTaskTemplate(item.templateId);
+  prompt.focus();
+});
+
+toggleTemplate.addEventListener('click', () => {
+  const plugin = catalog.find((item) => item.key === selectedTemplate)?.plugin;
+  if (plugin) refreshPlugins({ name: plugin.name, enabled: !plugin.enabled });
+});
+
+exportTemplatePlugin.addEventListener('click', async () => {
+  const plugin = catalog.find((item) => item.key === selectedTemplate)?.plugin;
+  if (!plugin?.installed) return;
+  exportTemplatePlugin.disabled = true;
+  feedback('plugin-status', '');
+  try {
+    const result = await window.forge.exportPlugin(plugin.name);
+    if (!result.ok) feedback('plugin-status', result.message, true);
+    else if (!result.canceled) feedback('plugin-status', 'JAR 已导出。');
+  } catch {
+    feedback('plugin-status', '无法导出 JAR，请重试。', true);
+  } finally {
+    exportTemplatePlugin.disabled = false;
+  }
+});
+
+byId('refresh-plugins').addEventListener('click', () => refreshPlugins());
+const templateCreator = byId('template-creator');
+const templateCreatorForm = byId('template-creator-form');
+const saveNewTemplate = byId('save-new-template');
+const closeTemplateCreator = byId('close-template-creator');
+const templateHtml = byId('new-template-html');
+const removeTemplateHtml = byId('remove-template-html');
+const describeTemplateHtml = byId('describe-template-html');
+const existingTemplateHtml = byId('existing-template-html');
+let editingTemplate;
+let keepTemplateHtml = false;
+
+function setTemplateCreatorBusy(busy) {
+  saveNewTemplate.disabled = busy || !ready;
+  closeTemplateCreator.disabled = busy;
+  templateHtml.disabled = busy;
+  removeTemplateHtml.disabled = busy;
+  removeTemplateHtml.hidden = !keepTemplateHtml && !templateHtml.files.length;
+  removeTemplateHtml.textContent = templateHtml.files.length ? '清除所选文件' : '移除已有 HTML';
+  existingTemplateHtml.hidden = !keepTemplateHtml;
+  existingTemplateHtml.textContent = keepTemplateHtml
+    ? (templateHtml.files.length ? '保存时替换 ' : '现有文件：') + editingTemplate.htmlName : '';
+  describeTemplateHtml.disabled = busy || !templateHtml.files.length;
+  for (const field of ['name', 'description', 'defaults']) {
+    templateCreatorForm.elements[field].readOnly = busy;
+  }
+}
+
+async function readTemplateHtml() {
+  const file = templateHtml.files[0];
+  if (!file) return undefined;
+  if (!/\.html?$/i.test(file.name) || file.size > 256 * 1024 || !file.size) {
+    feedback('template-creator-status', '请选择非空且不超过 256 KB 的 HTML 文件。', true);
+    return null;
+  }
+  try {
+    const source = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+    if (source.trim()) return { name: file.name, source };
+    feedback('template-creator-status', '请选择非空的 HTML 文件。', true);
+  } catch {
+    feedback('template-creator-status', '无法读取 HTML 文件，请确认文件使用 UTF-8 编码。', true);
+  }
+  return null;
+}
+
+function openTemplateEditor(item) {
+  editingTemplate = item;
+  keepTemplateHtml = Boolean(item?.htmlName);
+  templateCreatorForm.reset();
+  byId('template-creator-title').textContent = item ? '编辑模板' : '创建模板';
+  saveNewTemplate.textContent = item ? '保存并重新打包' : '生成插件 JAR';
+  for (const field of ['name', 'description', 'defaults']) {
+    templateCreatorForm.elements[field].value = item?.[field] ?? '';
+  }
+  setTemplateCreatorBusy(false);
+  feedback('template-creator-status', '');
+  if (item) feedback('plugin-status', '');
+  templateCreator.showModal();
+}
+
+byId('open-template-creator').addEventListener('click', () => openTemplateEditor());
+editTemplateButton.addEventListener('click', () => {
+  const item = catalog.find((entry) => entry.key === selectedTemplate);
+  if (item?.editable) openTemplateEditor(item);
+});
+templateHtml.addEventListener('change', () => {
+  setTemplateCreatorBusy(false);
+  feedback('template-creator-status', '');
+});
+removeTemplateHtml.addEventListener('click', () => {
+  if (!templateHtml.files.length) keepTemplateHtml = false;
+  templateHtml.value = '';
+  setTemplateCreatorBusy(false);
+  feedback('template-creator-status', '');
+  templateHtml.focus();
+});
+closeTemplateCreator.addEventListener('click', () => templateCreator.close());
+templateCreator.addEventListener('cancel', (event) => {
+  if (closeTemplateCreator.disabled) event.preventDefault();
+});
+describeTemplateHtml.addEventListener('click', async () => {
+  if (describeTemplateHtml.disabled) return;
+  setTemplateCreatorBusy(true);
+  feedback('template-creator-status', 'AI 正在分析 HTML…');
+  try {
+    const html = await readTemplateHtml();
+    if (!html) return;
+    const result = await window.forge.describeTemplate(html);
+    if (!result.ok) {
+      feedback('template-creator-status', result.message, true);
+      return;
+    }
+    for (const field of ['name', 'description', 'defaults']) {
+      templateCreatorForm.elements[field].value = result.draft[field];
+    }
+    feedback('template-creator-status', '已填入模板资料。确认后可生成插件 JAR。');
+  } catch {
+    feedback('template-creator-status', 'AI 分析失败，请重试。', true);
+  } finally {
+    setTemplateCreatorBusy(false);
+  }
+});
+templateCreatorForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (saveNewTemplate.disabled) return;
+  const definition = Object.fromEntries(new FormData(templateCreatorForm));
+  setTemplateCreatorBusy(true);
+  feedback('template-creator-status', '');
+  try {
+    const html = await readTemplateHtml();
+    if (html === null) return;
+    if (html) definition.html = html;
+    const editing = editingTemplate;
+    if (editing) {
+      if (editing.plugin) definition.filename = editing.plugin.name;
+      else definition.legacyId = editing.templateId;
+      definition.keepHtml = !html && keepTemplateHtml;
+    }
+    const result = await window.forge.createTemplate(definition);
+    if (!result.ok) {
+      feedback('template-creator-status', result.message, true);
+      return;
+    }
+    templateCreator.close();
+    await refreshPlugins();
+    const created = catalog.find((item) => item.plugin?.name === result.filename);
+    if (created) {
+      selectedTemplate = created.key;
+      renderTemplateDetails();
+      if (!templateDetails.open) templateDetails.showModal();
+      feedback('plugin-status', editing ? '模板已更新，可导出新的 JAR。' : '插件已生成并启用，可导出 JAR。');
+    }
+  } catch {
+    feedback('template-creator-status', '无法生成插件 JAR，请重试。', true);
+  } finally {
+    setTemplateCreatorBusy(false);
+  }
+});
+
+const templateGuide = byId('template-guide');
+byId('open-template-guide').addEventListener('click', () => templateGuide.showModal());
+templateGuide.addEventListener('click', (event) => {
+  if (event.target === templateGuide) templateGuide.close();
+});
+byId('open-plugins').addEventListener('click', async () => {
+  try {
+    const result = await window.forge.openPlugins();
+    if (!result.ok) feedback('plugin-list-status', result.message, true);
+  } catch {
+    feedback('plugin-list-status', '无法打开插件目录。', true);
+  }
+});
+
+const profileForm = byId('settings-form');
+const profileList = byId('model-profiles');
+const modelFormat = byId('model-format');
+const useLocalModel = byId('use-local-model');
+const deleteModelDialog = byId('delete-model-dialog');
+let editingProfile;
+let profileToDelete;
+
+function updateSettingsForm() {
+  const unavailable = settingsBusy || !settingsReady;
+  byId('model-fields').disabled = unavailable;
+  for (const button of [useLocalModel, ...profileList.querySelectorAll('button')]) {
+    const switching = button === useLocalModel || button.classList.contains('profile-use');
+    button.disabled = unavailable || (switching && button.closest('.profile-slot').dataset.active === 'true');
+  }
+}
+
+function renderSettings(result, scrollToSaved = false) {
+  const listScroll = profileList.scrollTop;
+  const localActive = result.activeProfileId === null;
+  useLocalModel.closest('.profile-slot').dataset.active = String(localActive);
+  useLocalModel.textContent = localActive ? '当前使用' : '使用';
+  byId('profile-count').textContent = result.profiles.length + ' 套';
+  const emptyState = byId('profiles-empty');
+  emptyState.hidden = result.profiles.length > 0;
+  emptyState.textContent = '暂无已保存的配置。';
+  const cards = result.profiles.map((profile) => {
+    const card = byId('model-profile-slot').content.firstElementChild.cloneNode(true);
+    const active = profile.id === result.activeProfileId;
+    card.dataset.active = String(active);
+    card.querySelector('.profile-name').textContent = profile.name;
+    const format = profile.format === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容';
+    card.querySelector('.profile-model').textContent = format + ' · ' + profile.modelName;
+    card.querySelector('.profile-address').textContent = profile.modelBaseUrl;
+    card.querySelector('.profile-key').textContent = profile.hasApiKey ? 'API Key 已配置' : 'API Key 未配置';
+    const use = card.querySelector('.profile-use');
+    use.textContent = active ? '当前使用' : '使用';
+    use.setAttribute('aria-label', use.textContent + ' ' + profile.name);
+    use.addEventListener('click', () => switchModel(profile.id));
+    const actions = {
+      test: () => testModel(profile),
+      edit: () => editModel(profile),
+      delete: () => confirmDeleteModel(profile)
+    };
+    for (const [key, action] of Object.entries(actions)) {
+      const control = card.querySelector('.profile-' + key);
+      control.addEventListener('click', action);
+      control.setAttribute('aria-label', control.textContent + ' ' + profile.name);
+    }
+    return card;
+  });
+  profileList.replaceChildren(...cards);
+  profileList.scrollTop = scrollToSaved ? profileList.scrollHeight : listScroll;
+}
+
+async function loadSettings() {
+  if (settingsReady || settingsBusy) return;
+  settingsBusy = true;
+  updateSettingsForm();
+  try {
+    const result = await window.forge.settings();
+    if (result.ok) {
+      renderSettings(result);
+      settingsReady = true;
+      feedback('settings-status', '');
+    } else {
+      feedback('settings-status', result.message, true);
+      byId('profiles-empty').textContent = '配置读取失败。';
+    }
+  } catch {
+    feedback('settings-status', '无法读取设置。', true);
+    byId('profiles-empty').textContent = '配置读取失败。';
+  } finally {
+    settingsBusy = false;
+    updateSettingsForm();
+  }
+}
+
+async function switchModel(id) {
+  if (!settingsReady || settingsBusy) return;
+  settingsBusy = true;
+  updateSettingsForm();
+  feedback('profile-status', '');
+  try {
+    const result = await window.forge.useModel(id);
+    if (!result.ok) {
+      feedback('profile-status', result.message, true);
+      return;
+    }
+    renderSettings(result);
+    await loadTemplates();
+    feedback('profile-status', '已切换生成模型。');
+  } catch {
+    feedback('profile-status', '无法切换模型。', true);
+  } finally {
+    settingsBusy = false;
+    updateSettingsForm();
+  }
+}
+
+function updateModelPlaceholder() {
+  const anthropic = modelFormat.value === 'anthropic';
+  byId('model-url').placeholder = anthropic ? 'https://api.anthropic.com/v1/' : 'https://api.openai.com/v1/';
+  byId('model-name').placeholder = anthropic ? '例如：供应商提供的 Claude 模型名称' : '例如：gpt-4.1-mini';
+}
+
+function editModel(profile) {
+  editingProfile = profile;
+  profileForm.reset();
+  if (profile) {
+    modelFormat.value = profile.format;
+    byId('profile-name').value = profile.name;
+    byId('model-url').value = profile.modelBaseUrl;
+    byId('model-name').value = profile.modelName;
+  }
+  byId('model-title').textContent = profile ? '编辑模型配置' : '新增模型配置';
+  byId('model-key').required = !profile || !profile.hasApiKey;
+  byId('edit-key-hint').hidden = !profile?.hasApiKey;
+  byId('cancel-model-edit').hidden = !profile;
+  updateModelPlaceholder();
+  feedback('settings-status', '');
+  if (profile) byId('profile-name').focus();
+}
+
+async function testModel(profile) {
+  if (settingsBusy) return;
+  settingsBusy = true;
+  updateSettingsForm();
+  feedback('profile-status', '正在测试 ' + profile.name + '…');
+  try {
+    const result = await window.forge.testModel(profile.id);
+    feedback('profile-status', profile.name + (result.ok ? ' 连接成功。' : ' · ' + result.message), !result.ok);
+  } catch {
+    feedback('profile-status', '连接测试失败，请重试。', true);
+  } finally {
+    settingsBusy = false;
+    updateSettingsForm();
+  }
+}
+
+function confirmDeleteModel(profile) {
+  if (settingsBusy) return;
+  profileToDelete = profile;
+  deleteModelDialog.returnValue = '';
+  byId('delete-model-description').textContent = '删除「' + profile.name + '」的配置与密钥？删除当前配置时会切回本地示例。';
+  deleteModelDialog.showModal();
+}
+
+deleteModelDialog.addEventListener('close', async () => {
+  const profile = profileToDelete;
+  profileToDelete = undefined;
+  if (!profile || deleteModelDialog.returnValue !== 'delete' || settingsBusy) return;
+  settingsBusy = true;
+  updateSettingsForm();
+  feedback('profile-status', '');
+  try {
+    const result = await window.forge.deleteModel(profile.id);
+    if (!result.ok) {
+      feedback('profile-status', result.message, true);
+      return;
+    }
+    if (profile.id === editingProfile?.id) editModel();
+    renderSettings(result);
+    await loadTemplates();
+    feedback('profile-status', '已删除「' + profile.name + '」。');
+  } catch {
+    feedback('profile-status', '无法删除配置，请重试。', true);
+  } finally {
+    settingsBusy = false;
+    updateSettingsForm();
+  }
+});
+
+useLocalModel.addEventListener('click', () => switchModel(null));
+byId('cancel-model-edit').addEventListener('click', () => {
+  editModel();
+  byId('profile-name').focus();
+});
+modelFormat.addEventListener('change', updateModelPlaceholder);
+profileForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!settingsReady || settingsBusy) return;
+  const selectedFormat = modelFormat.value;
+  const editing = editingProfile;
+  settingsBusy = true;
+  updateSettingsForm();
+  feedback('settings-status', '');
+  try {
+    const result = await window.forge.saveSettings({
+      id: editing?.id,
+      format: selectedFormat,
+      name: byId('profile-name').value,
+      modelBaseUrl: byId('model-url').value,
+      modelName: byId('model-name').value,
+      apiKey: byId('model-key').value
+    });
+    if (result.ok) {
+      editModel();
+      modelFormat.value = selectedFormat;
+      updateModelPlaceholder();
+      renderSettings(result, !editing);
+      if (editing?.id && editing.id === result.activeProfileId) await loadTemplates();
+      feedback('settings-status', editing ? '已更新模型配置。' : '已新增一套模型配置。');
+    } else {
+      feedback('settings-status', result.message, true);
+    }
+  } catch {
+    feedback('settings-status', '无法保存设置。', true);
+  } finally {
+    settingsBusy = false;
+    updateSettingsForm();
+  }
+});
+
+const gameNamesKey = 'gameforge.gameNames.v1';
+const renameGameDialog = byId('rename-game-dialog');
+const renameGameInput = byId('game-display-name');
+let gameNames = {};
+let renamingFilename;
+try {
+  gameNames = JSON.parse(localStorage.getItem(gameNamesKey)) || {};
+} catch {}
+
+function showGameName(card, name) {
+  card.querySelector('h2, h3').textContent = name;
+  card.querySelector('.game-card-play, .chat-play').setAttribute('aria-label', '试玩 ' + name);
+  card.querySelector('.rename-game').setAttribute('aria-label', '重命名 ' + name);
+}
+
+function previewRequest(card, filename) {
+  return { filename, title: card.querySelector('h2, h3').textContent, theme: document.documentElement.dataset.theme };
+}
+
+function bindGameName(card, filename, originalName) {
+  card.dataset.gameFilename = filename;
+  showGameName(card, gameNames[filename] ?? originalName);
+  card.querySelector('.rename-game').addEventListener('click', () => {
+    renamingFilename = filename;
+    renameGameInput.value = gameNames[filename] ?? originalName;
+    feedback('rename-game-status', '');
+    renameGameDialog.showModal();
+    renameGameInput.select();
+  });
+}
+
+byId('cancel-game-rename').addEventListener('click', () => renameGameDialog.close());
+renameGameInput.addEventListener('input', () => feedback('rename-game-status', ''));
+byId('rename-game-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const name = renameGameInput.value.trim();
+  if (!name || name.length > renameGameInput.maxLength) {
+    feedback('rename-game-status', '请输入 1 至 80 字的展示名称。', true);
+    renameGameInput.focus();
+    return;
+  }
+  const updatedNames = { ...gameNames, [renamingFilename]: name };
+  try {
+    localStorage.setItem(gameNamesKey, JSON.stringify(updatedNames));
+  } catch {
+    feedback('rename-game-status', '无法保存名称，请重试。', true);
+    return;
+  }
+  gameNames = updatedNames;
+  for (const card of document.querySelectorAll('[data-game-filename]')) {
+    if (card.dataset.gameFilename === renamingFilename) showGameName(card, name);
+  }
+  renameGameDialog.close();
+});
+
+const gamesGrid = byId('games-grid');
+const gamesEmpty = byId('games-empty');
+const refreshGamesButton = byId('refresh-games');
+const gameDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+let gamesRequest = 0;
+
+async function refreshGames() {
+  const request = ++gamesRequest;
+  refreshGamesButton.disabled = true;
+  gamesGrid.setAttribute('aria-busy', 'true');
+  feedback('games-status', '');
+  try {
+    const result = await window.forge.games();
+    if (request !== gamesRequest) return;
+    if (!result.ok) throw new Error(result.message);
+    const cards = result.games.map((game) => {
+      const card = byId('game-card').content.firstElementChild.cloneNode(true);
+      card.querySelector('.game-card-name').title = game.filename;
+      bindGameName(card, game.filename, game.title);
+      const date = card.querySelector('time');
+      date.dateTime = new Date(game.modifiedAt).toISOString();
+      date.textContent = gameDate.format(game.modifiedAt);
+      const play = card.querySelector('.game-card-play');
+      play.addEventListener('click', () => runLibraryAction(() => window.forge.playGame(previewRequest(card, game.filename))));
+      return card;
+    });
+    gamesGrid.replaceChildren(...cards);
+    gamesEmpty.hidden = cards.length > 0;
+    gamesEmpty.firstElementChild.textContent = '游戏库为空。生成游戏或将 HTML 文件放入 games 目录。';
+  } catch {
+    if (request !== gamesRequest) return;
+    if (!gamesGrid.childElementCount) {
+      gamesEmpty.firstElementChild.textContent = '游戏库读取失败。';
+    }
+    feedback('games-status', '无法读取游戏库，请刷新重试。', true);
+  } finally {
+    if (request === gamesRequest) {
+      refreshGamesButton.disabled = false;
+      gamesGrid.removeAttribute('aria-busy');
+    }
+  }
+}
+
+async function runLibraryAction(action) {
+  feedback('games-status', '');
+  try {
+    const result = await action();
+    if (!result.ok) feedback('games-status', result.message, true);
+  } catch {
+    feedback('games-status', '操作失败，请重试。', true);
+  }
+}
+
+refreshGamesButton.addEventListener('click', refreshGames);
+byId('open-games').addEventListener('click', () => runLibraryAction(window.forge.openGames));
+
+const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+function activate(tab, focus = false) {
+  for (const item of tabs) {
+    const active = item === tab;
+    item.setAttribute('aria-selected', String(active));
+    item.tabIndex = active ? 0 : -1;
+    byId(item.getAttribute('aria-controls')).hidden = !active;
+  }
+  if (focus) tab.focus();
+  if (tab.id !== 'tab-templates' && templateDetails.open) templateDetails.close();
+  if (tab.id === 'tab-templates') refreshPlugins();
+  if (tab.id === 'tab-games') refreshGames();
+  if (tab.id === 'tab-settings') loadSettings();
+}
+
+for (const [index, tab] of tabs.entries()) {
+  tab.addEventListener('click', () => activate(tab, true));
+  tab.addEventListener('keydown', (event) => {
+    const target = {
+      ArrowLeft: (index - 1 + tabs.length) % tabs.length,
+      ArrowRight: (index + 1) % tabs.length,
+      Home: 0,
+      End: tabs.length - 1
+    }[event.key];
+    if (target === undefined) return;
+    event.preventDefault();
+    activate(tabs[target], true);
+  });
+}
+
+function newTask(name, templateId) {
+  return { id: crypto.randomUUID(), name, templateId, draft: '', turns: [] };
+}
+
+function restoreTasks() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('gameforge.tasks.v1'));
+    if (Array.isArray(saved?.items) && saved.items.length) {
+      for (const task of saved.items) {
+        for (const turn of task.turns) {
+          if (!turn.result) turn.result = { ok: false, message: '上次生成已中断，可以重新发送。' };
+        }
+      }
+      return saved;
+    }
+  } catch {
+  }
+  return { items: [], activeId: null };
+}
+
+function saveTasks(items = tasks.items, currentTask = activeTask, status = 'generation-notice') {
+  try {
+    localStorage.setItem('gameforge.tasks.v1', JSON.stringify({ items, activeId: currentTask?.id ?? null }));
+    return true;
+  } catch {
+    feedback(status, '无法保存任务到本地。', true);
+    return false;
+  }
+}
+
+function taskTitle(task) {
+  if (task.name) return task.name;
+  const first = task.turns[0]?.prompt.replace(/\s+/g, ' ');
+  return first ? first.length > 26 ? first.slice(0, 26) + '…' : first : '新任务';
+}
+
+function renderTaskList() {
+  byId('chat-tasks').replaceChildren(...tasks.items.map((task) => {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'chat-task';
+    item.id = 'chat-task-' + task.id;
+    item.setAttribute('aria-haspopup', 'menu');
+    const title = taskTitle(task);
+    item.textContent = title;
+    item.title = title;
+    if (task === activeTask) item.setAttribute('aria-current', 'true');
+    item.addEventListener('click', () => {
+      openTask(task);
+      saveTasks();
+    });
+    item.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      showTaskMenu(task, item, event.clientX, event.clientY);
+    });
+    item.addEventListener('keydown', (event) => {
+      if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+      event.preventDefault();
+      const bounds = item.getBoundingClientRect();
+      showTaskMenu(task, item, bounds.left, bounds.bottom);
+    });
+    return item;
+  }));
+  byId('chat-title').textContent = activeTask ? taskTitle(activeTask) : '生成';
+}
+
+function showTaskComposer() {
+  form.hidden = !activeTask;
+  byId('samples').hidden = !activeTask;
+  byId('first-task').hidden = Boolean(activeTask);
+  prompt.value = activeTask?.draft ?? '';
+  const templateId = activeTask?.templateId;
+  template.value = templates.some((item) => item.id === templateId) ? templateId : 'blank';
+  updateTemplateGuide();
+  updateForm();
+}
+
+function selectTaskTemplate(id) {
+  activeTask.templateId = id;
+  activeTask.draft = prompt.value;
+  template.value = id;
+  updateTemplateGuide();
+  updateForm();
+  saveTasks();
+}
+
+function openTask(task) {
+  activeTask = task;
+  byId('page-generate').classList.remove('show-tasks');
+  byId('show-tasks').setAttribute('aria-expanded', 'false');
+  byId('template-info').open = false;
+  renderTaskList();
+  showTaskComposer();
+  renderConversation();
+  (task ? prompt : byId('first-task')).focus();
+}
+
+function scrollConversation() {
+  const view = byId('chat-scroll');
+  view.scrollTop = view.scrollHeight;
+}
+
+function renderConversation() {
+  const turns = activeTask?.turns ?? [];
+  byId('chat-welcome').hidden = turns.length > 0;
+  byId('chat-messages').replaceChildren(...turns.map(renderTurn));
+  scrollConversation();
+}
+
+function renderTurn(turn) {
+  const node = byId('chat-turn').content.firstElementChild.cloneNode(true);
+  node.querySelector('.chat-user p').textContent = turn.prompt;
+  const summary = node.querySelector('.chat-reply-summary');
+  const result = turn.result;
+  if (!result) {
+    summary.textContent = '正在生成游戏…';
+    summary.classList.add('chat-pending');
+    return node;
+  }
+  if (!result.ok) {
+    summary.textContent = result.message;
+    summary.classList.add('chat-failed');
+    const issues = node.querySelector('.chat-issues');
+    for (const issue of result.issues || []) {
+      const item = document.createElement('li');
+      item.textContent = issue.path ? issue.path + '　' + issue.message : issue.message;
+      issues.append(item);
+    }
+    issues.hidden = !issues.childElementCount;
+    return node;
+  }
+  summary.textContent = result.modelMode === 'mock' ? '本地示例已生成。' : '游戏已生成。';
+  const card = node.querySelector('.chat-result');
+  card.hidden = false;
+  bindGameName(card, result.filename, result.title);
+  const hasSolution = result.solution.length > 0;
+  card.querySelector('.chat-result-meta').textContent = turn.templateName +
+    (hasSolution ? ' · 通关路线 ' + result.solution.length + ' 步' : ' · HTML 游戏');
+  const steps = card.querySelector('.chat-solution');
+  steps.hidden = !hasSolution;
+  for (const step of result.solution) {
+    const item = document.createElement('li');
+    item.textContent = step;
+    steps.querySelector('ol').append(item);
+  }
+  const play = card.querySelector('.chat-play');
+  const library = card.querySelector('.chat-library');
+  const save = card.querySelector('.chat-save');
+  const status = card.querySelector('.chat-action-status');
+  play.addEventListener('click', () => runResultAction(play, status, () => window.forge.preview(previewRequest(card, result.filename))));
+  library.dataset.filename = result.filename;
+  setLibraryButton(library, result);
+  library.addEventListener('click', async () => {
+    await runResultAction(library, status, async () => {
+      const response = await window.forge.saveGame(result.filename);
+      if (response.ok) {
+        result.savedToLibrary = true;
+        saveTasks();
+        if (!byId('page-games').hidden) refreshGames();
+      }
+      return response;
+    }, '已保存到游戏库。');
+    for (const control of document.querySelectorAll('.chat-library')) {
+      if (control.dataset.filename === result.filename) setLibraryButton(control, result);
+    }
+  });
+  save.addEventListener('click', () => runResultAction(save, status, () => window.forge.save(result.filename), 'HTML 已保存。'));
+  return node;
+}
+
+function setLibraryButton(control, result) {
+  const saved = result.savedToLibrary !== false;
+  control.disabled = saved;
+  control.textContent = saved ? '已保存到游戏库' : '保存到游戏库';
+}
+
+async function runResultAction(control, status, action, success = '') {
+  control.disabled = true;
+  status.textContent = '';
+  try {
+    const response = await action();
+    status.textContent = response.ok ? response.canceled ? '' : success : response.message;
+  } catch {
+    status.textContent = '操作失败，请重试。';
+  } finally {
+    control.disabled = false;
+  }
+}
+
+const taskNameDialog = byId('task-name-dialog');
+const taskNameInput = byId('task-name');
+const taskMenu = byId('task-menu');
+const taskMenuRename = byId('task-menu-rename');
+const taskMenuDelete = byId('task-menu-delete');
+const deleteTaskDialog = byId('delete-task-dialog');
+let menuTask;
+let taskToDelete;
+let taskToRename;
+let newTaskTemplate;
+
+function showTaskMenu(task, item, clientX, clientY) {
+  if (taskMenu.matches(':popover-open')) taskMenu.hidePopover();
+  menuTask = task;
+  taskMenuDelete.disabled = task.turns.some((turn) => !turn.result);
+  item.focus({ preventScroll: true });
+  taskMenu.showPopover();
+  taskMenu.style.left = Math.max(4, Math.min(clientX, window.innerWidth - taskMenu.offsetWidth - 4)) + 'px';
+  taskMenu.style.top = Math.max(4, Math.min(clientY, window.innerHeight - taskMenu.offsetHeight - 4)) + 'px';
+  taskMenuRename.focus();
+}
+
+taskMenu.addEventListener('keydown', (event) => {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Tab'].includes(event.key)) return;
+  if (event.key === 'Tab') {
+    taskMenu.hidePopover();
+    return;
+  }
+  event.preventDefault();
+  const useDelete = event.key === 'End' ||
+    (event.key !== 'Home' && document.activeElement === taskMenuRename);
+  (useDelete && !taskMenuDelete.disabled ? taskMenuDelete : taskMenuRename).focus();
+});
+taskMenuRename.addEventListener('click', () => {
+  taskMenu.hidePopover();
+  openTaskNameDialog(menuTask);
+});
+taskMenuDelete.addEventListener('click', () => {
+  taskMenu.hidePopover();
+  taskToDelete = menuTask;
+  byId('delete-task-description').textContent = '删除「' + taskTitle(taskToDelete) + '」及其对话记录？';
+  feedback('delete-task-status', '');
+  deleteTaskDialog.showModal();
+});
+byId('cancel-task-delete').addEventListener('click', () => deleteTaskDialog.close());
+byId('delete-task-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const index = tasks.items.indexOf(taskToDelete);
+  if (index === -1) return;
+  const items = tasks.items.filter((task) => task !== taskToDelete);
+  const deletingActive = taskToDelete === activeTask;
+  const neighbour = items[index] ?? items[index - 1];
+  const next = deletingActive ? neighbour : activeTask;
+  if (!saveTasks(items, next ?? null, 'delete-task-status')) return;
+  tasks.items = items;
+  deleteTaskDialog.close();
+  if (deletingActive) {
+    openTask(next);
+  } else {
+    renderTaskList();
+    byId('chat-task-' + neighbour.id).focus();
+  }
+});
+
+function openTaskNameDialog(task, templateId = 'blank') {
+  taskToRename = task;
+  newTaskTemplate = templateId;
+  byId('task-name-title').textContent = task ? '重命名任务' : '新建任务';
+  byId('save-task-name').textContent = task ? '保存名称' : '创建任务';
+  taskNameInput.value = task ? taskTitle(task) : '';
+  feedback('task-name-status', '');
+  taskNameDialog.showModal();
+  taskNameInput.select();
+}
+
+byId('new-task').addEventListener('click', () => openTaskNameDialog());
+byId('first-task').addEventListener('click', () => openTaskNameDialog());
+byId('cancel-task-name').addEventListener('click', () => taskNameDialog.close());
+taskNameInput.addEventListener('input', () => feedback('task-name-status', ''));
+byId('task-name-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const name = taskNameInput.value.trim();
+  if (!name || name.length > taskNameInput.maxLength) {
+    feedback('task-name-status', '请输入 1 至 80 字的任务名称。', true);
+    taskNameInput.focus();
+    return;
+  }
+
+  if (taskToRename) {
+    const updated = { ...taskToRename, name };
+    const items = tasks.items.map((task) => task === taskToRename ? updated : task);
+    if (!saveTasks(items, activeTask, 'task-name-status')) return;
+    taskToRename.name = name;
+    taskNameDialog.close();
+    renderTaskList();
+    byId('chat-task-' + taskToRename.id).focus();
+    return;
+  }
+
+  const task = newTask(name, newTaskTemplate);
+  if (!saveTasks([task, ...tasks.items], task, 'task-name-status')) return;
+  tasks.items.unshift(task);
+  taskNameDialog.close();
+  openTask(task);
+});
+
+byId('show-tasks').addEventListener('click', (event) => {
+  const shown = byId('page-generate').classList.toggle('show-tasks');
+  event.currentTarget.setAttribute('aria-expanded', String(shown));
+});
+
+form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const description = prompt.value.trim();
+  if (!activeTask || busy || !ready || !description) return;
+  const task = activeTask;
+  const templateId = template.value || 'blank';
+  const context = task.turns.filter((turn) => turn.result?.ok && turn.templateId === templateId)
+    .slice(-4).map((turn) => turn.prompt);
+  const turn = {
+    prompt: description,
+    templateId,
+    templateName: templates.find((entry) => entry.id === templateId)?.name || '空模板'
+  };
+  task.turns.push(turn);
+  task.draft = '';
+  task.templateId = templateId;
+  busy = true;
+  prompt.value = '';
+  saveTasks();
+  updateForm();
+  renderTaskList();
+  byId('chat-welcome').hidden = true;
+  const pending = renderTurn(turn);
+  byId('chat-messages').append(pending);
+  scrollConversation();
+  try {
+    turn.result = await window.forge.generate({ prompt: description, templateId, context });
+  } catch {
+    turn.result = { ok: false, message: '生成失败，请重试。' };
+  } finally {
+    busy = false;
+    saveTasks();
+    updateForm();
+    if (task === activeTask) {
+      if (pending.isConnected) pending.replaceWith(renderTurn(turn));
+      else renderConversation();
+      scrollConversation();
+    }
+    if (templateDetails.open) renderTemplateDetails();
+  }
+});
+
+prompt.addEventListener('input', () => {
+  activeTask.draft = prompt.value;
+  saveTasks();
+  updateForm();
+});
+prompt.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+    event.preventDefault();
+    if (!button.disabled) form.requestSubmit();
+  }
+});
+template.addEventListener('change', () => selectTaskTemplate(template.value));
+renderTaskList();
+showTaskComposer();
+renderConversation();
+loadTemplates();

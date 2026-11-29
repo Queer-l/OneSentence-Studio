@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+  <title>点击解谜</title>
+  <style>__GAME_STYLE__</style>
+</head>
+<body>
+  <main>
+    <header><h1 id="title"></h1><p id="description"></p></header>
+    <div id="actions" class="controls" aria-label="场景操作"></div>
+    <p id="items"></p>
+    <p id="status" class="status" role="status"></p>
+    <footer><button id="reset">重玩</button></footer>
+  </main>
+  <script id="level" type="application/octet-stream">__LEVEL_BASE64__</script>
+  <script>
+    'use strict';
+    const byId = (id) => document.getElementById(id);
+    const level = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(byId('level').textContent), (char) => char.charCodeAt(0))));
+    const flags = new Set();
+    const actions = byId('actions');
+    const items = byId('items');
+    const status = byId('status');
+    document.title = level.title;
+    byId('title').textContent = level.title;
+    byId('description').textContent = level.description;
+
+    function update() {
+      const inventory = level.flags.filter((flag) => flag.item && flags.has(flag.id));
+      items.textContent = '背包　' + (inventory.map((flag) => flag.label).join('、') || '空');
+      for (const [index, button] of Array.from(actions.children).entries()) {
+        button.disabled = flags.has(level.winFlag) || level.actions[index].grants.every((flag) => flags.has(flag));
+      }
+      status.dataset.won = String(flags.has(level.winFlag));
+    }
+
+    for (const action of level.actions) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = action.label;
+      button.addEventListener('click', () => {
+        if (!action.requires.every((flag) => flags.has(flag))) {
+          status.textContent = action.blockedText;
+          return;
+        }
+        action.grants.forEach((flag) => flags.add(flag));
+        status.textContent = flags.has(level.winFlag) ? '通关！' + action.text : action.text;
+        update();
+      });
+      actions.append(button);
+    }
+
+    function reset() {
+      flags.clear();
+      status.textContent = '选择一个场景操作。';
+      update();
+    }
+
+    byId('reset').addEventListener('click', reset);
+    reset();
+  </script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.gameforge</groupId><artifactId>gameforge-engine</artifactId><version>0.1.0</version>
+  </parent>
+  <artifactId>template-spi</artifactId>
+  <dependencies>
+    <dependency>
+      <groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId><version>2.22.1</version>
+    </dependency>
+  </dependencies>
+</project>

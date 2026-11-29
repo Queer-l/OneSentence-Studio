@@ -1,0 +1,452 @@
+const { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } = require('electron');
+const { spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const { mkdir, mkdtemp, rm, copyFile, realpath, stat } = require('node:fs/promises');
+const { basename, join, resolve, relative, isAbsolute } = require('node:path');
+const os = require('node:os');
+const { createConfigStore, modelProfiles, activeProfileId, settings, profileFromInput, replaceFile } = require('./config.cjs');
+const { createGameLibrary } = require('./games.cjs');
+const { createPreview } = require('./preview.cjs');
+
+const home = resolve(process.env.GAMEFORGE_HOME || join(__dirname, '..', 'runtime'));
+const java = process.env.GAMEFORGE_JAVA || 'java';
+const configStore = createConfigStore(home);
+const gameLibrary = createGameLibrary(resolve(process.env.GAMEFORGE_GAMES_DIR || join(__dirname, '..', 'games')));
+const generatedGames = createGameLibrary(join(gameLibrary.directory, '.generated'));
+let window;
+let showPreview;
+let temporaryRoot;
+let resultFilename;
+let generating = false;
+let changingModel = false;
+let packagingTemplate = false;
+
+function failure(code, message) {
+  return { ok: false, code, message };
+}
+
+function templateHtmlFromInput(input) {
+  const { name, source } = input ?? {};
+  if (typeof name !== 'string' || name.length > 255 || !/^[^/\\\x00-\x1f]+\.html?$/i.test(name) ||
+      typeof source !== 'string' || !source.trim() || Buffer.byteLength(source, 'utf8') > 256 * 1024) {
+    return null;
+  }
+  return { name, source };
+}
+
+function profileCredentials(profile) {
+  if (!profile || profile.useEnvironmentKey) return { ok: true };
+  try {
+    return { ok: true, apiKey: safeStorage.decryptString(Buffer.from(profile.encryptedKey, 'base64')) };
+  } catch {
+    return failure('KEY_UNAVAILABLE', '无法读取此配置的 API Key，请重新添加配置。');
+  }
+}
+
+function modelCredentials(config) {
+  return profileCredentials(modelProfiles(config).find((item) => item.id === activeProfileId(config)));
+}
+
+function runEngine(request, out, apiKey) {
+  return new Promise((settle) => {
+    const child = spawn(java, ['-jar', join(home, 'gameforge.jar'), '--home', home, '--out', out], {
+      windowsHide: true,
+      env: apiKey === undefined ? process.env : { ...process.env, GAMEFORGE_MODEL_API_KEY: apiKey },
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+    const output = [];
+    let length = 0;
+    let diagnostics = '';
+    const timer = setTimeout(() => {
+      child.kill();
+      settle(failure('ENGINE_TIMEOUT', '生成超时，请重试。'));
+    }, 70_000);
+    child.stdout.on('data', (chunk) => {
+      length += chunk.length;
+      if (length > 256_000) {
+        child.kill();
+        settle(failure('ENGINE_PROTOCOL', '生成引擎返回的数据过多。'));
+      } else {
+        output.push(chunk);
+      }
+    });
+    child.stderr.on('data', (chunk) => {
+      if (diagnostics.length < 4_000) diagnostics += chunk.toString('utf8').slice(0, 4_000);
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      settle(failure('JAVA_UNAVAILABLE', '无法启动 Java。请安装 Java 21 或较新版本。'));
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0) {
+        if (diagnostics) console.error(diagnostics);
+        settle(failure('ENGINE_UNAVAILABLE', '无法启动生成引擎。请先构建 Java 模块。'));
+        return;
+      }
+      try {
+        const value = JSON.parse(Buffer.concat(output).toString('utf8'));
+        if (typeof value?.ok !== 'boolean') throw new Error('Invalid response');
+        settle(value);
+      } catch {
+        settle(failure('ENGINE_PROTOCOL', '生成引擎的响应格式有误。'));
+      }
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(JSON.stringify(request), 'utf8');
+  });
+}
+
+function register(channel, handler) {
+  ipcMain.handle(channel, async (event, payload) => {
+    if (event.sender !== window?.webContents || event.senderFrame !== event.sender.mainFrame) {
+      return failure('INVALID_SOURCE', '当前页面无法执行此操作。');
+    }
+    try {
+      return await handler(payload);
+    } catch (error) {
+      console.error(error.message);
+      return failure('DESKTOP_FAILURE', '桌面操作失败。请重试。');
+    }
+  });
+}
+
+register('forge:list', () => runEngine({ action: 'listTemplates' }, temporaryRoot));
+
+register('forge:games', async () => ({ ok: true, games: await gameLibrary.list() }));
+
+register('forge:save-game', async (filename) => {
+  return await gameLibrary.saveDraft(generatedGames, filename)
+    ? { ok: true }
+    : failure('GAME_NOT_FOUND', '游戏文件不存在。');
+});
+
+register('forge:open-games', async () => {
+  await gameLibrary.prepare();
+  const issue = await shell.openPath(gameLibrary.directory);
+  return issue ? failure('OPEN_FAILED', '无法打开游戏目录。') : { ok: true };
+});
+
+register('forge:play-game', async (input) => {
+  const { filename, title, theme } = typeof input === 'string' ? { filename: input } : input ?? {};
+  const path = await gameLibrary.find(filename);
+  if (!path) return failure('GAME_NOT_FOUND', '找不到这个游戏，请刷新游戏库。');
+  return openPreview(path, title, theme);
+});
+
+register('forge:plugins', async () => {
+  const [config, installed] = await Promise.all([configStore.read(), configStore.pluginNames()]);
+  const enabled = new Set(config.enabledPlugins || []);
+  const plugins = [...new Set([...installed, ...enabled])]
+    .filter((name) => typeof name === 'string')
+    .sort()
+    .map((name) => ({ name, enabled: enabled.has(name), installed: installed.includes(name) }));
+  const customTemplates = (config.customTemplates || []).map(({ html, ...definition }) => ({
+    ...definition, htmlName: html?.name
+  }));
+  return { ok: true, plugins, customTemplates };
+});
+
+register('forge:describe-template', async (input) => {
+  const html = templateHtmlFromInput(input);
+  if (!html) return failure('INVALID_TEMPLATE_HTML', '请选择非空且不超过 256 KB 的 HTML 文件。');
+  const config = await configStore.read();
+  if (config.modelMode !== 'online') {
+    return failure('ONLINE_MODEL_REQUIRED', '请先在「我的」中启用在线模型。');
+  }
+  const credentials = modelCredentials(config);
+  if (!credentials.ok) return credentials;
+  return runEngine({ action: 'describeTemplate', html }, temporaryRoot, credentials.apiKey);
+});
+
+async function packageTemplate(input) {
+  const fields = { name: 60, description: 240, defaults: 1500 };
+  const definition = { baseId: 'blank' };
+  for (const [field, limit] of Object.entries(fields)) {
+    const value = typeof input?.[field] === 'string' ? input[field].trim() : '';
+    if (!value || value.length > limit) return failure('INVALID_TEMPLATE', '请填写所有模板字段，并检查字数限制。');
+    definition[field] = value;
+  }
+  if (input.html != null) {
+    const html = templateHtmlFromInput(input.html);
+    if (!html) {
+      return failure('INVALID_TEMPLATE_HTML', '请选择非空且不超过 256 KB 的 HTML 文件。');
+    }
+    definition.html = html;
+  }
+  const existing = input.filename;
+  const legacyId = input.legacyId;
+  if (existing != null && (typeof existing !== 'string' || !(await configStore.pluginNames()).includes(existing))) {
+    return failure('PLUGIN_NOT_FOUND', '找不到插件文件，请刷新模板管理页。');
+  }
+  if (legacyId != null) {
+    const legacy = (await configStore.read()).customTemplates?.find((item) => item.id === legacyId);
+    if (!legacy || typeof legacyId !== 'string' || !/^[a-z][a-z0-9-]{0,39}$/.test(legacyId)) {
+      return failure('INVALID_TEMPLATE', '找不到原有模板，请刷新模板管理页。');
+    }
+    definition.id = legacy.id;
+    definition.baseId = legacy.baseId;
+    if (input.keepHtml === true) definition.html = legacy.html;
+  }
+  definition.id ||= 'custom-' + randomUUID().replaceAll('-', '');
+  const filename = existing || definition.id + '.jar';
+  if (legacyId != null && (await configStore.pluginNames()).includes(filename)) {
+    return failure('PLUGIN_EXISTS', '已有同名插件文件，请先移走同名 JAR。');
+  }
+  await mkdir(configStore.pluginDirectory, { recursive: true });
+  const staging = await mkdtemp(join(configStore.pluginDirectory, '.package-'));
+  try {
+    const request = existing
+      ? { action: 'repackageTemplate', filename, definition, keepHtml: input.keepHtml === true }
+      : { action: 'packageTemplate', definition };
+    const result = await runEngine(request, staging);
+    if (!result.ok) return result;
+    if (result.filename !== filename) return failure('ENGINE_PROTOCOL', '引擎返回的插件文件名无效。');
+    const target = join(configStore.pluginDirectory, filename);
+    await replaceFile(join(staging, filename), target);
+    if (existing) return { ok: true, filename };
+    try {
+      await configStore.update((config) => {
+        config.enabledPlugins = [...new Set([...(config.enabledPlugins || []), filename])];
+        if (legacyId != null) {
+          config.customTemplates = config.customTemplates.filter((item) => item.id !== legacyId);
+        }
+      });
+    } catch (error) {
+      await rm(target, { force: true }).catch(console.error);
+      throw error;
+    }
+    return { ok: true, filename };
+  } finally {
+    await rm(staging, { recursive: true, force: true }).catch(console.error);
+  }
+}
+
+register('forge:create-template', async (input) => {
+  if (packagingTemplate) return failure('BUSY', '请等待当前模板打包完成。');
+  packagingTemplate = true;
+  try {
+    return await packageTemplate(input);
+  } finally {
+    packagingTemplate = false;
+  }
+});
+
+register('forge:export-plugin', async (name) => {
+  if (typeof name !== 'string' || !(await configStore.pluginNames()).includes(name)) {
+    return failure('PLUGIN_NOT_FOUND', '找不到插件文件，请刷新模板管理页。');
+  }
+  const pick = await dialog.showSaveDialog(window, {
+    title: '导出模板插件',
+    defaultPath: name,
+    filters: [{ name: '模板插件', extensions: ['jar'] }]
+  });
+  if (pick.canceled) return { ok: true, canceled: true };
+  const source = join(configStore.pluginDirectory, name);
+  const target = /\.jar$/i.test(pick.filePath) ? pick.filePath : pick.filePath + '.jar';
+  if (resolve(target) !== source) await copyFile(source, target);
+  return { ok: true };
+});
+
+register('forge:toggle-plugin', async ({ name, enabled } = {}) => {
+  if (typeof name !== 'string' || typeof enabled !== 'boolean') {
+    return failure('INVALID_PLUGIN', '插件设置有误。');
+  }
+  if (enabled && !(await configStore.pluginNames()).includes(name)) {
+    return failure('PLUGIN_NOT_FOUND', '插件文件不存在。请将 JAR 放入插件目录后刷新。');
+  }
+  await configStore.update((config) => {
+    const configured = new Set(config.enabledPlugins || []);
+    if (enabled) configured.add(name);
+    else configured.delete(name);
+    config.enabledPlugins = [...configured];
+  });
+  return { ok: true };
+});
+
+register('forge:open-plugins', async () => {
+  await mkdir(configStore.pluginDirectory, { recursive: true });
+  const issue = await shell.openPath(configStore.pluginDirectory);
+  return issue ? failure('OPEN_FAILED', '无法打开插件目录。') : { ok: true };
+});
+
+register('forge:settings', async () => ({ ok: true, ...settings(await configStore.read()) }));
+
+function setActiveModel(config, profile) {
+  config.activeModelProfileId = profile?.id ?? null;
+  config.modelMode = profile ? 'online' : 'mock';
+  if (profile) {
+    config.modelFormat = profile.format;
+    config.modelBaseUrl = profile.modelBaseUrl;
+    config.modelName = profile.modelName;
+  }
+}
+
+async function changeModel(change) {
+  if (generating || changingModel) return failure('BUSY', '请等待当前操作完成后再修改模型配置。');
+  changingModel = true;
+  try {
+    const problem = await change(await configStore.read());
+    if (problem) return problem;
+    return { ok: true, ...settings(await configStore.read()) };
+  } finally {
+    changingModel = false;
+  }
+}
+
+const modelNotFound = () => failure('MODEL_NOT_FOUND', '找不到这套模型配置。');
+
+register('forge:save-settings', (input) => changeModel(async (current) => {
+  const id = input?.id;
+  const profiles = modelProfiles(current);
+  const previous = profiles.find((item) => item.id === id);
+  if (id != null && !previous) return modelNotFound();
+  const profile = profileFromInput(input, Boolean(previous));
+  if (!profile) return failure('INVALID_SETTINGS', '请填写有效的配置名称、供应商地址、模型名称和 API Key。');
+  const { apiKey, ...fields } = profile;
+  const next = { ...previous, ...fields, id: previous?.id ?? randomUUID() };
+  if (apiKey) {
+    if (!safeStorage.isEncryptionAvailable() ||
+        (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')) {
+      return failure('KEY_STORAGE_UNAVAILABLE', '系统密钥存储不可用，无法保存 API Key。');
+    }
+    next.encryptedKey = safeStorage.encryptString(apiKey).toString('base64');
+    delete next.useEnvironmentKey;
+  } else {
+    const previousEndpoint = profileFromInput(previous, true)?.modelBaseUrl;
+    if (fields.format !== previous.format || fields.modelBaseUrl !== previousEndpoint) {
+      return failure('KEY_REQUIRED', '更换供应商地址或接口格式时，请重新填写 API Key。');
+    }
+  }
+  await configStore.update((config) => {
+    config.modelProfiles = previous ? profiles.map((item) => item.id === next.id ? next : item) : [...profiles, next];
+    if (activeProfileId(config) === next.id) setActiveModel(config, next);
+  });
+}));
+
+register('forge:use-model', (id) => changeModel(async (current) => {
+  const profiles = modelProfiles(current);
+  const profile = profiles.find((item) => item.id === id);
+  if (id !== null && !profile) return modelNotFound();
+  await configStore.update((config) => {
+    config.modelProfiles = profiles;
+    setActiveModel(config, profile);
+  });
+}));
+
+register('forge:delete-model', (id) => changeModel(async (current) => {
+  const profiles = modelProfiles(current);
+  if (!profiles.some((item) => item.id === id)) return modelNotFound();
+  await configStore.update((config) => {
+    config.modelProfiles = profiles.filter((item) => item.id !== id);
+    if (activeProfileId(config) === id) setActiveModel(config, null);
+  });
+}));
+
+register('forge:test-model', async (id) => {
+  const profile = modelProfiles(await configStore.read()).find((item) => item.id === id);
+  if (!profile) return modelNotFound();
+  const credentials = profileCredentials(profile);
+  if (!credentials.ok) return credentials;
+  const { format, modelBaseUrl, modelName } = profile;
+  return runEngine({ action: 'testModel', format, modelBaseUrl, modelName }, temporaryRoot, credentials.apiKey);
+});
+
+register('forge:generate', async (input) => {
+  if (generating || changingModel) return failure('BUSY', '请等待当前操作完成后再生成。');
+  if (typeof input?.prompt !== 'string' || input.prompt.length > 500 ||
+      (input.templateId != null && typeof input.templateId !== 'string')) {
+    return failure('INVALID_PROMPT', '请输入 1 至 500 字的游戏描述。');
+  }
+  const context = input.context ?? [];
+  if (!Array.isArray(context) || context.length > 4 ||
+      context.some((message) => typeof message !== 'string' || message.length > 500)) {
+    return failure('INVALID_CONTEXT', '对话上下文格式无效。');
+  }
+  generating = true;
+  resultFilename = undefined;
+  let directory;
+  try {
+    const config = await configStore.read();
+    const credentials = modelCredentials(config);
+    if (!credentials.ok) return credentials;
+    await generatedGames.prepare();
+    directory = await mkdtemp(join(generatedGames.directory, '.pending-'));
+    const result = await runEngine({
+      action: 'generate', prompt: input.prompt, templateId: input.templateId, context
+    }, directory, credentials.apiKey);
+    if (!result.ok) return result;
+
+    const root = await realpath(directory);
+    const output = await realpath(resolve(root, result.htmlPath));
+    const within = relative(root, output);
+    if (within !== 'game.html' || isAbsolute(within) || !(await stat(output)).isFile()) {
+      return failure('ENGINE_PROTOCOL', '生成文件位置有误。');
+    }
+    const { title, templateId, solution, modelMode } = result;
+    resultFilename = basename(await generatedGames.publish(output, title));
+    return { ok: true, title, templateId, solution, modelMode, filename: resultFilename, savedToLibrary: false };
+  } finally {
+    generating = false;
+    if (directory) {
+      await rm(directory, { recursive: true, force: true }).catch(console.error);
+    }
+  }
+});
+
+async function findGeneratedGame(filename) {
+  return await generatedGames.find(filename) || await gameLibrary.find(filename);
+}
+
+async function openPreview(source, title, theme) {
+  const displayName = typeof title === 'string' && title.trim() ? title.trim().slice(0, 160) : basename(source);
+  await showPreview(window, source, displayName, theme === 'dark' ? 'dark' : 'light');
+  return { ok: true };
+}
+
+register('forge:preview', async (input) => {
+  const { filename = resultFilename, title, theme } = typeof input === 'string' ? { filename: input } : input ?? {};
+  const source = await findGeneratedGame(filename);
+  if (!source) return failure('NO_GAME', '游戏文件不存在。');
+  return openPreview(source, title, theme);
+});
+
+register('forge:save', async (filename = resultFilename) => {
+  if (!await findGeneratedGame(filename)) return failure('NO_GAME', '游戏文件不存在。');
+  const pick = await dialog.showSaveDialog(window, {
+    defaultPath: filename,
+    filters: [{ name: 'HTML 文档', extensions: ['html'] }]
+  });
+  if (pick.canceled) return { ok: true, canceled: true };
+  const source = await findGeneratedGame(filename);
+  if (!source) return failure('NO_GAME', '游戏文件不存在。');
+  const target = /\.html?$/i.test(pick.filePath) ? pick.filePath : pick.filePath + '.html';
+  if (resolve(target) !== source) await copyFile(source, target);
+  return { ok: true };
+});
+
+app.whenReady().then(async () => {
+  temporaryRoot = await mkdtemp(join(os.tmpdir(), 'gameforge-'));
+  showPreview = createPreview();
+  window = new BrowserWindow({
+    width: 1160, height: 800, minWidth: 760, minHeight: 660,
+    backgroundColor: '#f5f4f8',
+    autoHideMenuBar: true,
+    webPreferences: { preload: join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true }
+  });
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', (event) => event.preventDefault());
+  await window.loadFile(join(__dirname, 'index.html'));
+}).catch((error) => {
+  console.error(error.message);
+  app.quit();
+});
+
+app.on('window-all-closed', () => app.quit());
+app.on('will-quit', (event) => {
+  if (!temporaryRoot) return;
+  event.preventDefault();
+  const directory = temporaryRoot;
+  temporaryRoot = undefined;
+  rm(directory, { recursive: true, force: true }).catch(console.error).finally(() => app.quit());
+});

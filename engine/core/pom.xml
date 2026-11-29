@@ -1,0 +1,12 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.gameforge</groupId><artifactId>gameforge-engine</artifactId><version>0.1.0</version>
+  </parent>
+  <artifactId>gameforge-core</artifactId>
+  <dependencies>
+    <dependency><groupId>com.gameforge</groupId><artifactId>template-spi</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>com.gameforge</groupId><artifactId>escape-template</artifactId><version>${project.version}</version></dependency>
+    <dependency><groupId>com.networknt</groupId><artifactId>json-schema-validator</artifactId><version>1.5.1</version></dependency>
+  </dependencies>
+</project>

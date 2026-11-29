@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "title": "密室逃脱",
+  "description": "你在一间安静的小房间里醒来。门上了锁，门边的地毯微微翘起。",
+  "flags": [
+    {"id":"key","label":"黄铜钥匙","item":true},
+    {"id":"escaped","label":"逃离房间","item":false}
+  ],
+  "actions": [
+    {"id":"rug","label":"翻开地毯","requires":[],"grants":["key"],"text":"地毯下藏着一把黄铜钥匙。","blockedText":"现在还无法翻开地毯。"},
+    {"id":"door","label":"打开门","requires":["key"],"grants":["escaped"],"text":"钥匙转动，门打开了。你逃出了密室。","blockedText":"门锁着。先找一把钥匙。"}
+  ],
+  "winFlag": "escaped"
+}

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "title", "grid"],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "title": {"type": "string", "minLength": 1, "maxLength": 60},
+    "grid": {
+      "type": "array", "minItems": 5, "maxItems": 20,
+      "items": {"type": "string", "pattern": "^[#.SKE]{5,20}$"}
+    }
+  }
+}

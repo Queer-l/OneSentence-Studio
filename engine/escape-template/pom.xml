@@ -1,0 +1,10 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.gameforge</groupId><artifactId>gameforge-engine</artifactId><version>0.1.0</version>
+  </parent>
+  <artifactId>escape-template</artifactId>
+  <dependencies>
+    <dependency><groupId>com.gameforge</groupId><artifactId>template-spi</artifactId><version>${project.version}</version></dependency>
+  </dependencies>
+</project>

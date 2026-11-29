@@ -1,0 +1,15 @@
+{
+  "name": "gameforge-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "一句话游戏工坊",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "build:engine": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-engine.ps1",
+    "check": "node --check desktop/main.cjs && node --check desktop/config.cjs && node --check desktop/games.cjs && node --check desktop/preload.cjs && node --check desktop/theme.js && node --check desktop/renderer.js && node --check desktop/preview.cjs && node --check desktop/preview-preload.cjs && node --check desktop/preview.js"
+  },
+  "devDependencies": {
+    "electron": "43.0.0"
+  }
+}
