@@ -28,7 +28,7 @@ jobs:
           cache-dependency-path: |
             engine/**/pom.xml
             plugins/**/pom.xml
-      - run: npm.cmd ci --omit=dev
+      - run: npm.cmd ci
       - run: npm.cmd run check
       - run: npm.cmd run test:desktop
       - run: npm.cmd run build:engine
