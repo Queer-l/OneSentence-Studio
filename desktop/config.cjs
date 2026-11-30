@@ -4,6 +4,7 @@ const { join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const jarName = /^[^/\\:*?"<>|\x00-\x1f]+\.jar$/i;
+const modelFormats = new Set(['openai', 'responses', 'anthropic']);
 
 async function replaceFile(temporary, path) {
   for (let attempt = 0; ; attempt += 1) {
@@ -68,8 +69,17 @@ function createConfigStore(home) {
   return { read, update, pluginDirectory, pluginNames };
 }
 
+function validProfile(profile) {
+  return Boolean(profile) && typeof profile === 'object' && !Array.isArray(profile) &&
+    typeof profile.id === 'string' && profile.id.length > 0 && profile.id.length <= 100 &&
+    typeof profile.name === 'string' && profile.name.length <= 80 &&
+    modelFormats.has(profile.format) &&
+    typeof profile.modelBaseUrl === 'string' && profile.modelBaseUrl.length <= 500 &&
+    typeof profile.modelName === 'string' && profile.modelName.length <= 120;
+}
+
 function modelProfiles(config) {
-  if (config.modelProfiles) return config.modelProfiles;
+  if (Array.isArray(config.modelProfiles)) return config.modelProfiles.filter(validProfile);
   if (config.modelMode !== 'online') return [];
   return [{
     id: 'legacy',
@@ -96,7 +106,7 @@ function settings(config) {
 }
 
 function profileFromInput(input, allowEmptyKey = false) {
-  if (!['openai', 'responses', 'anthropic'].includes(input?.format)) return null;
+  if (!modelFormats.has(input?.format)) return null;
   const name = typeof input.name === 'string' ? input.name.trim() : '';
   const endpoint = typeof input.modelBaseUrl === 'string' ? input.modelBaseUrl.trim() : '';
   const modelName = typeof input.modelName === 'string' ? input.modelName.trim() : '';

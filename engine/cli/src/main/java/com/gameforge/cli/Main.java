@@ -33,7 +33,7 @@ public final class Main {
         } catch (IOException exception) {
             response = error("INVALID_REQUEST", "无法读取请求。");
         } catch (RuntimeException exception) {
-            System.err.println(exception.getClass().getSimpleName());
+            System.err.println(exception.getClass().getSimpleName() + ": " + exception.getMessage());
             response = error("ENGINE_FAILURE", "生成引擎发生了意外错误。");
         }
         System.out.write(JSON.writeValueAsBytes(response));

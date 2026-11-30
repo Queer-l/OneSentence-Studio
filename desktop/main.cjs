@@ -65,42 +65,62 @@ function runEngine(request, out, apiKey) {
       stdio: ['pipe', 'pipe', 'pipe']
     });
     const output = [];
-    const outputLimit = request.action === 'readTemplateCover' ? Math.ceil(maxCoverBytes / 3) * 4 + 1024 : 256_000;
+    const outputLimit = request.action === 'readTemplateCover'
+      ? Math.ceil(maxCoverBytes / 3) * 4 + 1024
+      : 1024 * 1024;
+    const diagnostics = [];
     let length = 0;
-    let diagnostics = '';
-    const timer = setTimeout(() => {
+    let diagnosticsLength = 0;
+    let settled = false;
+    let timer;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      settle(result);
+    };
+    const stop = () => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
       child.kill();
-      settle(failure('ENGINE_TIMEOUT', '生成超时，请重试。'));
+      const force = setTimeout(() => child.kill('SIGKILL'), 2_000);
+      force.unref?.();
+    };
+    timer = setTimeout(() => {
+      stop();
+      finish(failure('ENGINE_TIMEOUT', '生成超时，请重试。'));
     }, request.action === 'generate' ? 105_000 : 70_000);
     child.stdout.on('data', (chunk) => {
+      if (settled) return;
       length += chunk.length;
       if (length > outputLimit) {
-        child.kill();
-        settle(failure('ENGINE_PROTOCOL', '生成引擎返回的数据过多。'));
+        stop();
+        finish(failure('ENGINE_PROTOCOL', '生成引擎返回的数据过多。'));
       } else {
         output.push(chunk);
       }
     });
     child.stderr.on('data', (chunk) => {
-      if (diagnostics.length < 4_000) diagnostics += chunk.toString('utf8').slice(0, 4_000);
+      if (diagnosticsLength >= 4_000) return;
+      const text = chunk.toString('utf8').slice(0, 4_000 - diagnosticsLength);
+      diagnostics.push(text);
+      diagnosticsLength += text.length;
     });
     child.on('error', () => {
-      clearTimeout(timer);
-      settle(failure('JAVA_UNAVAILABLE', '无法启动 Java。请安装 Java 21 或较新版本。'));
+      finish(failure('JAVA_UNAVAILABLE', '无法启动 Java。请安装 Java 21 或较新版本。'));
     });
     child.on('close', (code) => {
-      clearTimeout(timer);
+      if (settled) return;
       if (code !== 0) {
-        if (diagnostics) console.error(diagnostics);
-        settle(failure('ENGINE_UNAVAILABLE', '无法启动生成引擎。请先构建 Java 模块。'));
+        if (diagnostics.length) console.error(diagnostics.join(''));
+        finish(failure('ENGINE_UNAVAILABLE', '无法启动生成引擎。请先构建 Java 模块。'));
         return;
       }
       try {
         const value = JSON.parse(Buffer.concat(output).toString('utf8'));
         if (typeof value?.ok !== 'boolean') throw new Error('Invalid response');
-        settle(value);
+        finish(value);
       } catch {
-        settle(failure('ENGINE_PROTOCOL', '生成引擎的响应格式有误。'));
+        finish(failure('ENGINE_PROTOCOL', '生成引擎的响应格式有误。'));
       }
     });
     child.stdin.on('error', () => {});
@@ -126,9 +146,8 @@ register('forge:list', () => runEngine({ action: 'listTemplates' }, temporaryRoo
 
 register('forge:games', async () => {
   const games = await gameLibrary.list();
-  return { ok: true, games: await Promise.all(games.map(async (game) => ({
-    ...game, origin: await gameVersions.origin(game.filename)
-  }))) };
+  const origins = await gameVersions.origins(games.map((game) => game.filename));
+  return { ok: true, games: games.map((game, index) => ({ ...game, origin: origins[index] })) };
 });
 
 register('forge:save-game', async (filename) => {
@@ -418,6 +437,10 @@ register('forge:generate', async (input) => {
     return failure('INVALID_CONTEXT', '对话上下文格式无效。');
   }
   const { origin, revision } = input;
+  if (revision != null && (!origin || typeof revision.filename !== 'string' ||
+      (revision.title != null && typeof revision.title !== 'string'))) {
+    return failure('INVALID_ORIGIN', '与原版本关联的任务信息有误。');
+  }
   if (origin && (typeof origin.taskId !== 'string' || origin.taskId.length > 100 ||
       typeof origin.taskName !== 'string' || origin.taskName.length > 100 ||
       typeof origin.templateName !== 'string' || origin.templateName.length > 100 ||
@@ -651,14 +674,13 @@ register('forge:preview', async (input) => {
 });
 
 register('forge:save', async (filename = resultFilename) => {
-  if (!await findGeneratedGame(filename)) return failure('NO_GAME', '游戏文件不存在。');
+  const source = await findGeneratedGame(filename);
+  if (!source) return failure('NO_GAME', '游戏文件不存在。');
   const pick = await dialog.showSaveDialog(window, {
     defaultPath: filename,
     filters: [{ name: 'HTML 文档', extensions: ['html'] }]
   });
   if (pick.canceled) return { ok: true, canceled: true };
-  const source = await findGeneratedGame(filename);
-  if (!source) return failure('NO_GAME', '游戏文件不存在。');
   const target = /\.html?$/i.test(pick.filePath) ? pick.filePath : pick.filePath + '.html';
   if (resolve(target) !== source) await copyFile(source, target);
   return { ok: true };
@@ -714,8 +736,12 @@ app.whenReady().then(async () => {
   window = new BrowserWindow({
     width: 1160, height: 800, minWidth: 760, minHeight: 660,
     backgroundColor: '#f5f4f8',
+    show: false,
     autoHideMenuBar: true,
     webPreferences: { preload: join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true }
+  });
+  window.once('ready-to-show', () => {
+    if (!window.isDestroyed()) window.show();
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event) => event.preventDefault());

@@ -21,7 +21,39 @@ import java.util.ServiceLoader;
 import java.util.jar.JarFile;
 
 public final class TemplateRegistry implements AutoCloseable {
-    public record Entry(GameTemplate template, JsonSchema schema, String pluginFile) {
+    public static final class Entry {
+        private final GameTemplate template;
+        private final String pluginFile;
+        private volatile JsonSchema schema;
+
+        private Entry(GameTemplate template, String pluginFile) {
+            this.template = template;
+            this.pluginFile = pluginFile;
+        }
+
+        public GameTemplate template() {
+            return template;
+        }
+
+        public String pluginFile() {
+            return pluginFile;
+        }
+
+        public JsonSchema schema() {
+            JsonSchema resolved = schema;
+            if (resolved != null) return resolved;
+            synchronized (this) {
+                if (schema == null) {
+                    try {
+                        schema = Schemas.FACTORY.getSchema(template.descriptor().schema());
+                    } catch (RuntimeException exception) {
+                        throw new GenerationException("TEMPLATE_FAILURE", "模板的 JSON Schema 无效，请检查插件。");
+                    }
+                }
+                return schema;
+            }
+        }
+
         public EngineConfig.CustomTemplateDefinition customDefinition() {
             return template instanceof CustomTemplate custom ? custom.definition() : null;
         }
@@ -31,7 +63,11 @@ public final class TemplateRegistry implements AutoCloseable {
         }
     }
 
-    private final JsonSchemaFactory schemas = JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012);
+    private static final class Schemas {
+        private static final JsonSchemaFactory FACTORY =
+                JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012);
+    }
+
     private final Map<String, Entry> templates = new LinkedHashMap<>();
     private final List<String> warnings = new ArrayList<>();
     private final List<URLClassLoader> loaders = new ArrayList<>();
@@ -117,8 +153,7 @@ public final class TemplateRegistry implements AutoCloseable {
         if (!descriptor.id().matches("[a-z][a-z0-9-]{0,39}") || templates.containsKey(descriptor.id())) {
             throw new IllegalArgumentException("模板 ID 无效或重复");
         }
-        JsonSchema schema = schemas.getSchema(descriptor.schema());
-        templates.put(descriptor.id(), new Entry(template, schema, pluginFile));
+        templates.put(descriptor.id(), new Entry(template, pluginFile));
     }
 
     public Map<String, Entry> entries() {

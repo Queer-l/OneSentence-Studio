@@ -17,6 +17,7 @@ let onlineModel = false;
 let templateRequest = 0;
 let pluginBusy = false;
 let catalog = [];
+let catalogFresh = false;
 let selectedTemplate = null;
 let settingsReady = false;
 let settingsBusy = false;
@@ -32,6 +33,7 @@ function updateForm() {
     : base && !onlineModel ? '请在「我的」启用在线模型后发送。' : '';
   notice.hidden = !notice.textContent;
   button.setAttribute('aria-label', busy ? '正在生成' : '发送生成请求');
+  form.setAttribute('aria-busy', String(busy));
 }
 
 function updateTemplateGuide() {
@@ -65,6 +67,7 @@ async function loadTemplates() {
     if (!ready) feedback('generation-notice', '');
     templates = result.templates;
     templatePackages = result.packages || {};
+    catalogFresh = false;
     ready = true;
     const offline = result.modelMode === 'mock';
     onlineModel = !offline;
@@ -298,6 +301,7 @@ async function refreshPlugins(change) {
       return;
     }
     renderCatalog(result.plugins, result.customTemplates || []);
+    catalogFresh = ready;
     if (change && ready) {
       message = change.enabled ? '已保存启用设置。' : '已停用插件。';
     }
@@ -1008,7 +1012,7 @@ function activate(tab, focus = false) {
   }
   if (focus) tab.focus();
   if (tab.id !== 'tab-templates' && templateDetails.open) templateDetails.close();
-  if (tab.id === 'tab-templates') refreshPlugins();
+  if (tab.id === 'tab-templates' && !catalogFresh) refreshPlugins();
   if (tab.id === 'tab-games' || tab.id === 'tab-workbench') refreshGames();
   if (tab.id === 'tab-workbench' && htmlEdit) htmlCodeView?.refresh();
   if (tab.id === 'tab-settings') loadSettings();
@@ -1034,22 +1038,46 @@ function newTask(name, templateId) {
 }
 
 function restoreTasks() {
+  const empty = { items: [], activeId: null };
   try {
     const saved = JSON.parse(localStorage.getItem('gameforge.tasks.v1'));
-    if (Array.isArray(saved?.items) && saved.items.length) {
-      for (const task of saved.items) {
-        for (const turn of task.turns) {
-          if (!turn.result) turn.result = { ok: false, message: '上次生成已中断，可以重新发送。' };
-        }
-      }
-      return saved;
-    }
+    if (!saved || !Array.isArray(saved.items)) return empty;
+    const seen = new Set();
+    const items = saved.items.filter((task) => {
+      if (!task || typeof task !== 'object' || Array.isArray(task)) return false;
+      if (typeof task.id !== 'string' || !task.id || task.id.length > 100 || seen.has(task.id)) return false;
+      if (!Array.isArray(task.turns)) return false;
+      seen.add(task.id);
+      task.name = typeof task.name === 'string' ? task.name.slice(0, 80) : '';
+      task.templateId = typeof task.templateId === 'string' ? task.templateId : 'blank';
+      task.draft = typeof task.draft === 'string' ? task.draft : '';
+      if (typeof task.revisionBase !== 'string') delete task.revisionBase;
+      task.turns = task.turns
+        .filter((turn) => turn && typeof turn === 'object' && !Array.isArray(turn) && typeof turn.prompt === 'string')
+        .map((turn) => {
+          let result = turn.result && typeof turn.result === 'object' && !Array.isArray(turn.result)
+            ? turn.result
+            : { ok: false, message: '上次生成已中断，可以重新发送。' };
+          if (result.ok && (typeof result.title !== 'string' || typeof result.filename !== 'string' ||
+              !Array.isArray(result.solution))) {
+            result = { ok: false, message: '上次生成的记录不完整，可以重新发送。' };
+          }
+          return { ...turn, prompt: turn.prompt.slice(0, 500), result };
+        });
+      return true;
+    });
+    if (!items.length) return empty;
+    const activeId = items.some((task) => task.id === saved.activeId) ? saved.activeId : items[0].id;
+    return { items, activeId };
   } catch {
+    return empty;
   }
-  return { items: [], activeId: null };
 }
 
+let saveTimer;
+
 function saveTasks(items = tasks.items, currentTask = activeTask, status = 'generation-notice') {
+  clearScheduledSave();
   try {
     localStorage.setItem('gameforge.tasks.v1', JSON.stringify({ items, activeId: currentTask?.id ?? null }));
     return true;
@@ -1058,6 +1086,31 @@ function saveTasks(items = tasks.items, currentTask = activeTask, status = 'gene
     return false;
   }
 }
+
+function scheduleSaveTasks() {
+  if (saveTimer !== undefined) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = undefined;
+    saveTasks();
+  }, 300);
+}
+
+function clearScheduledSave() {
+  if (saveTimer === undefined) return;
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+}
+
+function flushScheduledSave() {
+  if (saveTimer === undefined) return;
+  clearScheduledSave();
+  saveTasks();
+}
+
+window.addEventListener('pagehide', flushScheduledSave);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushScheduledSave();
+});
 
 function taskTitle(task) {
   if (task.name) return task.name;
@@ -1686,7 +1739,7 @@ byId('cancel-revision').addEventListener('click', () => {
 
 prompt.addEventListener('input', () => {
   activeTask.draft = prompt.value;
-  saveTasks();
+  scheduleSaveTasks();
   updateForm();
 });
 prompt.addEventListener('keydown', (event) => {

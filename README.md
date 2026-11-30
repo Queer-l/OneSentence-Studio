@@ -4,7 +4,7 @@
 
 项目范围包括单人原型生成、任务对话、预览诊断、游戏库和玩法插件。多人联机、云端同步、关卡编辑器和插件市场留待后续。
 
-项目仓库见 [OneSentence Studio](https://github.com/Queer-l/OneSentence-Studio)，架构、扩展契约及失败处理见 [系统设计文档](docs/DESIGN.docx)。Windows 发行包的启动和校验步骤见提交目录中的 `release/RELEASE.md`。
+项目仓库见 [OneSentence Studio](https://github.com/Queer-l/OneSentence-Studio)，架构、扩展契约及失败处理见 [系统设计文档](docs/DESIGN.docx)，本次优化记录见 [优化说明](docs/OPTIMIZATION.md)。Windows 发行包的启动和校验步骤见提交目录中的 `release/RELEASE.md`。
 
 ## Windows 安装包
 
@@ -99,9 +99,11 @@ npm.cmd test
 ```
 
 - `npm.cmd run check` 检查桌面 JavaScript 语法。
-- `npm.cmd test` 检查密室游戏的 HTML 与数据、空模板的 500 字边界、空白或超长输入、独立迷宫插件的接入和停用、损坏插件的告警与降级。
+- `npm.cmd test` 运行桌面单元测试和引擎集成测试，共 22 个用例。
+- `npm.cmd run test:desktop` 只运行 14 个桌面单元测试，不需要 Java 引擎，覆盖配置存储、模型配置校验、游戏库文件名与草稿保存、版本快照和调参清单。
+- `npm.cmd run test:engine` 只运行 8 个引擎集成测试，检查密室游戏的 HTML 与数据、空模板的 500 字边界、空白或超长输入、独立迷宫插件的接入和停用、损坏插件的告警与降级。
 - 故障演示可在临时工作副本中将迷宫样例 `plugins/grid-maze/src/main/resources/com/gameforge/maze/example.json` 中的 `K` 改为 `.`。重建后运行测试应出现迷宫集成测试失败。恢复钥匙再重建，复测应通过。
-- [GitHub Actions](https://github.com/Queer-l/OneSentence-Studio/actions) 会在推送 `main`、版本 Tag 或提交 PR 时执行依赖安装、构建、语法检查和测试。
+- [GitHub Actions](https://github.com/Queer-l/OneSentence-Studio/actions) 会在推送 `main`、版本 Tag 或提交 PR 时执行依赖安装、构建、语法检查、桌面单元测试和引擎集成测试。
 
 ## 协作与贡献
 

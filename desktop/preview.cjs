@@ -76,6 +76,7 @@ function createPreview() {
     const state = { title, theme, loading: true, issues: [], parameters };
     let shellReady = false;
     let load = 0;
+    let layoutTimer;
 
     function publish() {
       if (shellReady && !window.isDestroyed()) window.webContents.send('preview:state', state);
@@ -112,12 +113,22 @@ function createPreview() {
       }
     }
 
-    function layout() {
+    function applyLayout() {
+      if (window.isDestroyed()) return;
       const [width, height] = window.getContentSize();
       view.setBounds({
         x: 0, y: toolbarHeight, width: width - (parameters.length ? tuningWidth : 0),
         height: Math.max(0, height - toolbarHeight - diagnosticsHeight)
       });
+    }
+
+    function layout() {
+      if (layoutTimer !== undefined) return;
+      layoutTimer = setTimeout(() => {
+        layoutTimer = undefined;
+        applyLayout();
+      }, 16);
+      layoutTimer.unref?.();
     }
 
     const preview = { window, root, origin, report, url, html: tuning && (() => tuning.htmlFor(values)) };
@@ -126,6 +137,7 @@ function createPreview() {
     window.contentView.addChildView(view);
     window.on('resize', layout);
     window.on('closed', () => {
+      if (layoutTimer !== undefined) clearTimeout(layoutTimer);
       if (current === preview) current = undefined;
       if (!contents.isDestroyed()) contents.close();
     });
@@ -166,7 +178,7 @@ function createPreview() {
       report('控制台', location + event.message);
     });
     contents.on('render-process-gone', () => report('页面', '游戏进程已退出，请重新加载。'));
-    layout();
+    applyLayout();
     try {
       await window.loadFile(join(__dirname, 'preview.html'));
       shellReady = true;
