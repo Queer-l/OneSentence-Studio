@@ -3,21 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'">
   <title>一句话游戏工坊</title>
   <script src="theme.js"></script>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="editor-assets/editor.css">
   <link rel="stylesheet" href="chat.css">
+  <script src="editor-assets/editor.js" defer></script>
   <script src="renderer.js" defer></script>
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span>一句话游戏工坊</div>
-      <nav class="navigation" role="tablist" aria-label="工作台页面">
+      <nav class="navigation" role="tablist" aria-label="主导航">
         <button id="tab-generate" type="button" role="tab" aria-controls="page-generate" aria-selected="true">生成</button>
         <button id="tab-templates" type="button" role="tab" aria-controls="page-templates" aria-selected="false" tabindex="-1">模板管理</button>
         <button id="tab-games" type="button" role="tab" aria-controls="page-games" aria-selected="false" tabindex="-1">游戏库</button>
+        <button id="tab-workbench" type="button" role="tab" aria-controls="page-workbench" aria-selected="false" tabindex="-1">工作台</button>
         <button id="tab-settings" type="button" role="tab" aria-controls="page-settings" aria-selected="false" tabindex="-1">我的</button>
       </nav>
       <span id="mode" class="mode" role="status">正在连接生成引擎</span>
@@ -34,7 +37,10 @@
       <section class="chat-main" aria-labelledby="chat-title">
         <header class="chat-header">
           <h1 id="chat-title">生成</h1>
-          <button id="show-tasks" class="chat-task-toggle" type="button" aria-expanded="false" aria-controls="chat-tasks">任务列表</button>
+          <div class="chat-header-actions">
+            <button id="open-chat-html" class="button secondary" type="button" aria-haspopup="dialog">打开 HTML</button>
+            <button id="show-tasks" class="chat-task-toggle" type="button" aria-expanded="false" aria-controls="chat-tasks">任务列表</button>
+          </div>
         </header>
         <div id="chat-scroll" class="chat-scroll">
           <div class="chat-content">
@@ -94,6 +100,7 @@
                 <details class="chat-solution" hidden><summary>查看通关步骤</summary><ol></ol></details>
                 <div class="chat-result-actions">
                   <button class="chat-play" type="button">试玩</button>
+                  <button class="chat-edit-html" type="button">编辑 HTML</button>
                   <button class="chat-revise" type="button">基于此版本修改</button>
                   <button class="rename-game" type="button" aria-haspopup="dialog">重命名</button>
                   <button class="chat-library" type="button">保存到游戏库</button>
@@ -134,6 +141,7 @@
           <div aria-live="polite">
             <p id="template-detail-type" class="template-detail-type"></p>
             <h2 id="template-detail-name"></h2>
+            <img id="template-detail-cover" class="template-detail-cover" alt="模板展示图片" hidden>
             <p id="template-detail-description" class="template-detail-description"></p>
           </div>
           <dl class="template-facts">
@@ -162,6 +170,15 @@
             <button id="close-template-creator" class="button secondary" type="button">取消</button>
           </header>
           <form id="template-creator-form" class="template-creator-form">
+            <div class="field">
+              <label for="new-template-cover">展示图片（可选）</label>
+              <div class="template-file-picker">
+                <input id="new-template-cover" type="file" accept=".png,.jpg,.jpeg,.webp" aria-describedby="new-template-cover-hint">
+                <button id="remove-template-cover" class="button secondary" type="button" hidden>移除图片</button>
+              </div>
+              <p id="new-template-cover-hint" class="hint">支持 PNG、JPEG 或 WebP，最大 1 MB。</p>
+              <img id="new-template-cover-preview" class="template-cover-preview" alt="展示图片预览" hidden>
+            </div>
             <div class="field">
               <label for="new-template-html">HTML 文件（可选）</label>
               <div class="template-file-picker">
@@ -222,7 +239,9 @@ mvn -f plugins/grid-maze/pom.xml package</code></pre>
       <p id="plugin-list-status" class="hint feedback" role="status"></p>
       <template id="template-card">
         <button type="button" class="template-card" aria-pressed="false" aria-haspopup="dialog" aria-controls="template-details">
-          <span class="template-card-cover" aria-hidden="true"><span class="template-card-icon"></span></span>
+          <span class="template-card-cover" aria-hidden="true">
+            <span class="template-card-icon"></span><img class="template-card-image" alt="" hidden>
+          </span>
           <span class="template-card-body">
             <span class="template-card-name"></span>
             <span class="template-card-status"></span>
@@ -254,12 +273,65 @@ mvn -f plugins/grid-maze/pom.xml package</code></pre>
             <p class="hint game-card-origin"></p>
             <div class="game-card-actions">
               <button type="button" class="button secondary game-card-play">试玩</button>
+              <button type="button" class="button secondary game-card-edit">编辑 HTML</button>
               <button type="button" class="button secondary rename-game" aria-haspopup="dialog">重命名</button>
+              <button type="button" class="button secondary game-card-delete" aria-haspopup="dialog">删除</button>
               <button type="button" class="button secondary game-card-task" hidden>查看来源任务</button>
             </div>
           </div>
         </article>
       </template>
+    </section>
+
+    <section id="page-workbench" class="workbench" role="tabpanel" aria-labelledby="tab-workbench" hidden>
+      <header class="workbench-header">
+        <h1>工作台</h1>
+        <button id="open-workbench-html" class="button secondary" type="button" aria-haspopup="dialog">打开 HTML</button>
+      </header>
+      <div class="workbench-content">
+        <aside class="workbench-sidebar" aria-labelledby="workbench-files-heading">
+          <div class="workbench-files-header">
+            <h2 id="workbench-files-heading">游戏库文件</h2>
+            <button id="refresh-workbench-files" class="button secondary" type="button">刷新</button>
+          </div>
+          <ul id="workbench-files"></ul>
+          <p id="workbench-files-empty" class="hint" hidden>游戏库暂无 HTML 文件。</p>
+          <p id="workbench-files-status" class="hint feedback" role="status"></p>
+        </aside>
+        <div class="workbench-main">
+          <div id="workbench-empty" class="workbench-empty">
+            <h2>打开文件开始编辑</h2>
+            <p class="hint">从左侧选择游戏，或点击「打开 HTML」选择本地文件。</p>
+          </div>
+          <form id="html-editor-form" class="html-editor" hidden>
+            <div class="workbench-file-header">
+              <div>
+                <label for="html-editor-name">游戏名称</label>
+                <input id="html-editor-name" type="text" maxlength="100" required>
+              </div>
+              <div class="workbench-file-info">
+                <span id="html-editor-file" class="hint"></span>
+                <span id="html-editor-dirty" class="workbench-dirty" hidden>未保存</span>
+              </div>
+            </div>
+            <label class="sr-only" for="html-editor-source">HTML 源码</label>
+            <textarea id="html-editor-source" wrap="off" spellcheck="false" required></textarea>
+            <div id="html-editor-diagnostics" hidden>
+              <p id="html-editor-issues-summary" class="hint feedback" role="status"></p>
+              <ul id="html-editor-issues" hidden></ul>
+            </div>
+            <div class="workbench-footer">
+              <p id="html-editor-status" class="hint feedback" role="status"></p>
+              <div class="workbench-actions">
+                <button id="html-editor-task" class="button secondary" type="button" hidden>查看任务</button>
+                <button id="cancel-html-edit" class="button secondary" type="button">关闭文件</button>
+                <button id="save-html-edit" class="button primary" type="submit">新建保存</button>
+                <button id="overwrite-html-edit" class="button secondary" type="submit" hidden>覆盖保存</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
     </section>
 
     <section id="page-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
@@ -356,6 +428,26 @@ mvn -f plugins/grid-maze/pom.xml package</code></pre>
     <button id="task-menu-rename" type="button" role="menuitem" tabindex="-1">重命名</button>
     <button id="task-menu-delete" type="button" role="menuitem" tabindex="-1">删除</button>
   </div>
+  <dialog id="discard-html-dialog" class="modal name-modal" aria-labelledby="discard-html-title">
+    <form class="modal-content" method="dialog">
+      <h2 id="discard-html-title">放弃未保存的修改？</h2>
+      <div class="name-modal-actions">
+        <button class="button secondary" value="keep" autofocus>继续编辑</button>
+        <button class="button primary" value="discard">放弃修改</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="delete-game-dialog" class="modal name-modal" aria-labelledby="delete-game-title" aria-describedby="delete-game-description">
+    <form id="delete-game-form" class="modal-content">
+      <h2 id="delete-game-title">删除游戏</h2>
+      <p id="delete-game-description" class="hint field"></p>
+      <p id="delete-game-status" class="hint feedback" role="status"></p>
+      <div class="name-modal-actions">
+        <button id="cancel-game-delete" class="button secondary" type="button" autofocus>取消</button>
+        <button id="confirm-game-delete" class="button primary" type="submit">移入回收站</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="delete-task-dialog" class="modal name-modal" aria-labelledby="delete-task-title" aria-describedby="delete-task-description">
     <form id="delete-task-form" class="modal-content">
       <h2 id="delete-task-title">删除任务</h2>

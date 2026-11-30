@@ -44,9 +44,9 @@ public final class Main {
         if (args.length != 4 || !args[0].equals("--home") || !args[2].equals("--out")) {
             throw new GenerationException("INVALID_REQUEST", "用法为 --home <运行目录> --out <输出目录>。");
         }
-        int maximumHtmlRequest = 2 * 1024 * 1024;
-        byte[] input = System.in.readNBytes(maximumHtmlRequest + 1);
-        if (input.length > maximumHtmlRequest) {
+        int maximumPackageRequest = 4 * 1024 * 1024;
+        byte[] input = System.in.readNBytes(maximumPackageRequest + 1);
+        if (input.length > maximumPackageRequest) {
             throw new GenerationException("INVALID_REQUEST", "请求超过大小限制。");
         }
         Path home = Path.of(args[1]).toAbsolutePath().normalize();
@@ -58,7 +58,9 @@ public final class Main {
 
         String action = request.path("action").asText();
         boolean revision = action.equals("generate") && request.has("previousLevel");
-        if (!revision && !List.of("packageTemplate", "repackageTemplate", "describeTemplate").contains(action) && input.length > 16_384) {
+        boolean packaging = List.of("packageTemplate", "repackageTemplate").contains(action);
+        int limit = packaging ? maximumPackageRequest : (revision || action.equals("describeTemplate") ? 2 * 1024 * 1024 : 16_384);
+        if (input.length > limit) {
             throw new GenerationException("INVALID_REQUEST", "请求超过大小限制。");
         }
         Path plugins = home.resolve("plugins");
@@ -69,16 +71,21 @@ public final class Main {
             GameForge.testModel(model);
             return JSON.createObjectNode().put("ok", true);
         }
-        if (action.equals("repackageTemplate")) {
+        if (action.equals("repackageTemplate") || action.equals("readTemplateCover")) {
             String filename = string(request, "filename", false);
             if (!filename.matches("(?i)[^/\\\\:*?\"<>|\\p{Cntrl}]+\\.jar")) {
                 throw new GenerationException("INVALID_TEMPLATE", "插件文件名无效。");
             }
+            if (action.equals("readTemplateCover")) {
+                var cover = TemplatePluginPackage.readCover(plugins.resolve(filename));
+                return JSON.createObjectNode().put("ok", true).put("mime", cover.mime()).put("bytes", cover.bytes());
+            }
             var fields = request.path("definition");
             var html = JSON.treeToValue(fields.get("html"), EngineConfig.TemplateHtml.class);
+            var cover = JSON.treeToValue(fields.get("cover"), byte[].class);
             TemplatePluginPackage.rewrite(plugins.resolve(filename), output, string(fields, "name", false),
                     string(fields, "description", false), string(fields, "defaults", false), html,
-                    request.path("keepHtml").asBoolean(false));
+                    request.path("keepHtml").asBoolean(false), cover, request.path("keepCover").asBoolean(cover == null));
             return JSON.createObjectNode().put("ok", true).put("filename", filename);
         }
         EngineConfig config = EngineConfig.load(home);

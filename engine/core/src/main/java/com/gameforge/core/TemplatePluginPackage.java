@@ -1,5 +1,6 @@
 package com.gameforge.core;
 
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gameforge.spi.GameTemplate;
 
@@ -7,6 +8,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -17,8 +19,10 @@ import java.util.jar.JarOutputStream;
 public final class TemplatePluginPackage {
     private static final String METADATA = "META-INF/gameforge-template.json";
     private static final String HTML = "game.html";
+    private static final String COVER = "cover";
     private static final String BASE = "base.jar";
     private static final int MAX_HTML_BYTES = 256 * 1024;
+    private static final int MAX_COVER_BYTES = 1024 * 1024;
     private static final int MAX_BASE_BYTES = 32 * 1024 * 1024;
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -27,21 +31,27 @@ public final class TemplatePluginPackage {
         EngineConfig.CustomTemplateDefinition definition(JarFile jar) throws IOException {
             var html = htmlName == null ? null : new EngineConfig.TemplateHtml(
                     htmlName, new String(read(jar, HTML, MAX_HTML_BYTES), StandardCharsets.UTF_8));
-            return new EngineConfig.CustomTemplateDefinition(id, name, description, baseId, defaults, html);
+            return new EngineConfig.CustomTemplateDefinition(id, name, description, baseId, defaults, html, null);
         }
     }
 
+    public record PackageInfo(@JsonUnwrapped Metadata metadata, boolean hasCover) {}
+
+    public record Cover(String mime, byte[] bytes) {}
+
     private TemplatePluginPackage() {}
 
-    public static Map<String, Metadata> list(Path directory) throws IOException {
-        var packages = new LinkedHashMap<String, Metadata>();
+    public static Map<String, PackageInfo> list(Path directory) throws IOException {
+        var packages = new LinkedHashMap<String, PackageInfo>();
         if (!Files.isDirectory(directory)) return packages;
         try (var files = Files.list(directory)) {
             for (Path file : files.filter(Files::isRegularFile)
                     .filter(path -> path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".jar")).toList()) {
                 try (var jar = new JarFile(file.toFile())) {
                     var metadata = metadata(jar);
-                    if (metadata != null) packages.put(file.getFileName().toString(), metadata);
+                    var cover = jar.getJarEntry(COVER);
+                    boolean hasCover = cover != null && cover.getSize() > 0 && cover.getSize() <= MAX_COVER_BYTES;
+                    if (metadata != null) packages.put(file.getFileName().toString(), new PackageInfo(metadata, hasCover));
                 } catch (IOException ignored) {
                 }
             }
@@ -76,13 +86,14 @@ public final class TemplatePluginPackage {
     }
 
     public static void rewrite(Path source, Path output, String name, String description, String defaults,
-                               EngineConfig.TemplateHtml html, boolean keepHtml) {
+                               EngineConfig.TemplateHtml html, boolean keepHtml, byte[] cover, boolean keepCover) {
         try (var jar = new JarFile(source.toFile())) {
             var metadata = metadata(jar);
             if (metadata == null) throw new GenerationException("INVALID_TEMPLATE", "此 JAR 没有可编辑的模板资料。");
             var previous = metadata.definition(jar);
+            byte[] nextCover = keepCover && jar.getJarEntry(COVER) != null ? read(jar, COVER, MAX_COVER_BYTES) : cover;
             var next = new EngineConfig.CustomTemplateDefinition(previous.id(), name, description,
-                    previous.baseId(), defaults, keepHtml ? previous.html() : html);
+                    previous.baseId(), defaults, keepHtml ? previous.html() : html, nextCover);
             checkDefinition(next);
             byte[] base = jar.getJarEntry(BASE) == null ? null : read(jar, BASE, MAX_BASE_BYTES);
             writePackage(next, base, output.resolve(source.getFileName()));
@@ -100,7 +111,18 @@ public final class TemplatePluginPackage {
         try (var jar = new JarOutputStream(Files.newOutputStream(target))) {
             put(jar, METADATA, JSON.writeValueAsBytes(metadata));
             if (html != null) put(jar, HTML, html.source().getBytes(StandardCharsets.UTF_8));
+            if (definition.cover() != null) put(jar, COVER, definition.cover());
             if (base != null) put(jar, BASE, base);
+        }
+    }
+
+    public static Cover readCover(Path source) {
+        try (var jar = new JarFile(source.toFile())) {
+            if (metadata(jar) == null) throw new IOException("模板包资料缺失");
+            byte[] bytes = read(jar, COVER, MAX_COVER_BYTES);
+            return new Cover(coverMime(bytes), bytes);
+        } catch (IOException exception) {
+            throw new GenerationException("TEMPLATE_COVER_UNAVAILABLE", "无法读取模板展示图片。");
         }
     }
 
@@ -142,6 +164,17 @@ public final class TemplatePluginPackage {
                 || html.source().getBytes(StandardCharsets.UTF_8).length > MAX_HTML_BYTES)) {
             throw new GenerationException("INVALID_TEMPLATE_HTML", "HTML 文件为空或超过 256 KB。");
         }
+        if (definition.cover() != null) coverMime(definition.cover());
+    }
+
+    private static String coverMime(byte[] cover) {
+        if (cover.length <= MAX_COVER_BYTES) {
+            String header = HexFormat.of().formatHex(cover, 0, Math.min(cover.length, 12));
+            if (header.startsWith("89504e470d0a1a0a")) return "image/png";
+            if (header.startsWith("ffd8ff")) return "image/jpeg";
+            if (header.startsWith("52494646") && header.endsWith("57454250") && header.length() == 24) return "image/webp";
+        }
+        throw new GenerationException("INVALID_TEMPLATE_COVER", "请选择不超过 1 MB 的 PNG、JPEG 或 WebP 图片。");
     }
 
     private static boolean text(String value, int maxLength) {

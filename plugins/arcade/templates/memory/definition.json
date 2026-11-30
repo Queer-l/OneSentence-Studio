@@ -1,0 +1,52 @@
+{
+  "id": "arcade-memory",
+  "name": "记忆翻牌",
+  "description": "每次翻开两张牌，记住位置并找出所有配对。",
+  "gameplay": "点击牌面，每次翻开两张。",
+  "winCondition": "在时限内找到全部配对。",
+  "validation": "检查配对数与时间限制。",
+  "promptHint": "描述牌组主题、配对数量和时间。",
+  "examplePrompt": "做一个海底记忆翻牌关卡，6 对图案，限时 60 秒。",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "title",
+      "theme",
+      "pairs",
+      "seconds"
+    ],
+    "properties": {
+      "title": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 60,
+        "description": "游戏名称"
+      },
+      "theme": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 60,
+        "description": "场景主题"
+      },
+      "pairs": {
+        "type": "integer",
+        "minimum": 4,
+        "maximum": 12,
+        "description": "需要配对的图案数"
+      },
+      "seconds": {
+        "type": "integer",
+        "minimum": 30,
+        "maximum": 120,
+        "description": "游戏时限，单位为秒"
+      }
+    }
+  },
+  "example": {
+    "title": "海底记忆",
+    "theme": "珊瑚礁",
+    "pairs": 6,
+    "seconds": 60
+  }
+}

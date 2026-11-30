@@ -20,6 +20,9 @@ try {
     & npm.cmd run build:engine
     if ($LASTEXITCODE) { throw 'Engine build failed.' }
 
+    & npm.cmd run build:editor
+    if ($LASTEXITCODE) { throw 'Editor build failed.' }
+
     $archive = Join-Path $root "runtime/$archiveName"
     if (!(Test-Path -LiteralPath $archive) -or (Get-Sha256 $archive) -ne $expectedHash) {
         & curl.exe --ssl-revoke-best-effort --fail --location --retry 2 --connect-timeout 15 --max-time 240 --output $archive $downloadUrl

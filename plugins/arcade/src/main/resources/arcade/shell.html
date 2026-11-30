@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小游戏</title>
+<style>
+  :root { color-scheme: dark; font-family: 'Microsoft YaHei UI', 'Segoe UI', sans-serif; background: #0e1220; color: #eef3ff; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; padding: clamp(12px, 4vw, 38px); }
+  main { max-width: 720px; margin: auto; }
+  header, footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+  header p { margin: 0; color: #9cc7fc; font-size: .88rem; overflow-wrap: anywhere; }
+  h1 { margin: 6px 0; font-size: clamp(1.65rem, 6vw, 2.5rem); overflow-wrap: anywhere; }
+  #instructions { color: #bfcae2; margin: 0 0 16px; line-height: 1.55; }
+  #surface { display: grid; place-items: center; min-height: 172px; background: #172237; border: 1px solid #415778; border-radius: 14px; overflow: hidden; }
+  #ready { padding: 24px; color: #bfcae2; }
+  canvas { display: block; width: 100%; height: auto; touch-action: none; }
+  footer { margin-top: 12px; }
+  #controls { display: flex; flex-wrap: wrap; gap: 7px; }
+  button { border: 1px solid #526b96; border-radius: 8px; color: inherit; background: #223452; font: inherit; padding: .55rem .8rem; cursor: pointer; touch-action: manipulation; }
+  button:hover { background: #31456a; }
+  button:focus-visible { outline: 3px solid #a8c9ff; outline-offset: 2px; }
+  #start { background: #a8c9ff; color: #101b2e; border-color: transparent; font-weight: 700; }
+  #stats { margin: 8px 0; color: #c3ddff; font-variant-numeric: tabular-nums; }
+  #status { min-height: 1.5em; margin: 10px 0 0; color: #fdd381; }
+  #status[data-won="true"] { color: #a7f3cb; }
+  #memory { width: 100%; display: grid; grid-template-columns: repeat(var(--columns, 4), minmax(0, 1fr)); gap: 8px; padding: 12px; }
+  #memory button { aspect-ratio: 1.1; min-width: 0; font-size: clamp(.85rem, 4vw, 1.55rem); font-weight: 750; padding: 1px; }
+  #memory button[data-face="true"] { background: #b2cef7; color: #152840; }
+  #memory button[data-matched="true"] { background: #234638; color: #b2ffd2; border-color: #61ac85; }
+</style>
+<main>
+  <header><p id="theme"></p><p id="mode"></p></header>
+  <h1 id="title"></h1>
+  <p id="instructions"></p>
+  <p id="stats" aria-live="polite"></p>
+  <div id="surface">
+    <div id="ready">点击「开始游戏」进入关卡</div>
+    <canvas id="board" width="640" height="360" aria-label="游戏场地" hidden></canvas>
+    <div id="memory" aria-label="翻牌区" hidden></div>
+  </div>
+  <footer>
+    <button id="start" type="button">开始游戏</button>
+    <div id="controls"></div>
+  </footer>
+  <p id="status" role="status"></p>
+</main>
+<script id="level" type="application/octet-stream">__LEVEL_BASE64__</script>
+<script>
+const element = (id) => document.getElementById(id);
+const level = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(element('level').textContent), (character) => character.charCodeAt(0))));
+const canvas = element('board');
+const context = canvas.getContext('2d');
+const width = canvas.width;
+const height = canvas.height;
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+const start = element('start');
+const controls = element('controls');
+let stopRound = () => {};
+
+function text(id, value) {
+  const node = element(id);
+  if (node.textContent !== value) node.textContent = value;
+}
+
+function rect(left, top, wide, tall, color) {
+  context.fillStyle = color;
+  context.fillRect(left, top, wide, tall);
+}
+
+function circle(centerX, centerY, radius, color) {
+  context.fillStyle = color;
+  context.beginPath();
+  context.arc(centerX, centerY, radius, 0, Math.PI * 2);
+  context.fill();
+}
+
+__PLAY__
+
+document.title = level.title;
+text('title', level.title);
+text('theme', level.theme);
+text('mode', game.name);
+text('instructions', game.instructions);
+
+start.addEventListener('click', () => {
+  stopRound();
+  const controller = new AbortController();
+  const { signal } = controller;
+  stopRound = () => controller.abort();
+  let animation;
+  signal.addEventListener('abort', () => cancelAnimationFrame(animation), { once: true });
+  controls.replaceChildren();
+  element('ready').hidden = true;
+  element('memory').hidden = !game.memory;
+  canvas.hidden = Boolean(game.memory);
+  text('status', '');
+  text('stats', '');
+  start.textContent = '重新开始';
+
+  game.play({
+    signal,
+    stats: (value) => text('stats', value),
+    finish(message, won = false) {
+      text('status', message);
+      element('status').dataset.won = String(won);
+      controller.abort();
+      for (const button of controls.children) button.disabled = true;
+    },
+    animate(update) {
+      let previous = performance.now();
+      function frame(now) {
+        update(clamp((now - previous) / 1000, 0, .032));
+        previous = now;
+        if (!signal.aborted) animation = requestAnimationFrame(frame);
+      }
+      animation = requestAnimationFrame(frame);
+    },
+    keymap(actions) {
+      window.addEventListener('keydown', (event) => {
+        if (!Object.hasOwn(actions, event.key)) return;
+        event.preventDefault();
+        actions[event.key]();
+      }, { signal });
+    },
+    button(label, action) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.addEventListener('click', action, { signal });
+      controls.append(button);
+    },
+    paddle() {
+      const held = new Set();
+      for (const eventName of ['keydown', 'keyup']) {
+        window.addEventListener(eventName, (event) => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+          event.preventDefault();
+          if (eventName === 'keydown') held.add(event.key);
+          else held.delete(event.key);
+        }, { signal });
+      }
+      window.addEventListener('blur', () => held.clear(), { signal });
+      let target = null;
+      for (const eventName of ['pointerdown', 'pointermove']) {
+        canvas.addEventListener(eventName, (event) => {
+          if (event.pointerType !== 'mouse' && event.buttons === 0) return;
+          const bounds = canvas.getBoundingClientRect();
+          target = (event.clientX - bounds.left) * width / bounds.width;
+        }, { signal });
+      }
+      return (position, speed, elapsed) => {
+        if (held.size) {
+          target = null;
+          return position + (Number(held.has('ArrowRight')) - Number(held.has('ArrowLeft'))) * speed * elapsed;
+        }
+        if (target === null) return position;
+        return position + clamp(target - position, -speed * elapsed, speed * elapsed);
+      };
+    }
+  });
+});
+</script>
+</html>

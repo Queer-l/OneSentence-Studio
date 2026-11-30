@@ -1,0 +1,52 @@
+{
+  "id": "arcade-catch",
+  "name": "接金币",
+  "description": "移动篮子接住从空中掉落的金币。",
+  "gameplay": "用 ←、→ 或在场地滑动移动篮子。",
+  "winCondition": "在限定时间内接到目标数量的金币。",
+  "validation": "检查目标数量和时间限制。",
+  "promptHint": "描述场景、金币目标和持续时间。",
+  "examplePrompt": "在月光集市做一个接金币关卡，35 秒接到 12 枚。",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "title",
+      "theme",
+      "goal",
+      "seconds"
+    ],
+    "properties": {
+      "title": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 60,
+        "description": "游戏名称"
+      },
+      "theme": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 60,
+        "description": "场景主题"
+      },
+      "goal": {
+        "type": "integer",
+        "minimum": 8,
+        "maximum": 20,
+        "description": "需接住的金币数"
+      },
+      "seconds": {
+        "type": "integer",
+        "minimum": 30,
+        "maximum": 60,
+        "description": "游戏时限，单位为秒"
+      }
+    }
+  },
+  "example": {
+    "title": "月光金雨",
+    "theme": "月光集市",
+    "goal": 12,
+    "seconds": 35
+  }
+}

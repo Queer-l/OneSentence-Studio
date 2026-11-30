@@ -6,6 +6,7 @@ const { createServer } = require('node:http');
 const { join, resolve } = require('node:path');
 const test = require('node:test');
 const { readTuning, tunedHtml, tuningValues } = require('../desktop/tuning.cjs');
+const { readEditSource } = require('../desktop/games.cjs');
 
 const runtime = resolve(process.env.GAMEFORGE_TEST_RUNTIME || join(__dirname, '../runtime'));
 const jar = join(runtime, 'gameforge.jar');
@@ -22,6 +23,7 @@ function fixture(context, enabledPlugins = []) {
   enable(enabledPlugins);
   return {
     config,
+    out,
     html: join(out, 'game.html'),
     level: join(out, 'game.level.json'),
     plugins,
@@ -58,11 +60,67 @@ function fixture(context, enabledPlugins = []) {
   };
 }
 
+test('模板封面随 JAR 导入，重新打包时可保留、替换和移除', (context) => {
+  const engine = fixture(context);
+  const imported = fixture(context);
+  const cover = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1ioAAAAASUVORK5CYII=';
+  const definition = { id: 'custom-cover', baseId: 'blank', name: '封面模板', description: '展示封面', defaults: '固定关卡' };
+  const rejected = engine.run({ action: 'packageTemplate', definition: { ...definition, cover: 'aGVsbG8=' } });
+  assert.equal(rejected.code, 'INVALID_TEMPLATE_COVER');
+  const packaged = engine.run({ action: 'packageTemplate', definition: { ...definition, cover } });
+  assert.equal(packaged.ok, true, packaged.message);
+  const { filename } = packaged;
+  const plugin = join(imported.plugins, filename);
+  copyFileSync(join(engine.out, filename), plugin);
+  const read = { action: 'readTemplateCover', filename };
+  assert.equal(imported.run({ action: 'listTemplates' }).packages[filename].hasCover, true);
+  assert.deepEqual(imported.run(read), { ok: true, mime: 'image/png', bytes: cover });
+
+  const replace = (coverChange, keepCover) => {
+    const rewritten = imported.run({ action: 'repackageTemplate', filename, definition: coverChange, keepCover });
+    assert.equal(rewritten.ok, true, rewritten.message);
+    copyFileSync(join(imported.out, filename), plugin);
+  };
+  replace(definition, true);
+  assert.equal(imported.run(read).bytes, cover);
+  const replacement = Buffer.concat([Buffer.from(cover, 'base64'), Buffer.from([0])]).toString('base64');
+  replace({ ...definition, cover: replacement }, false);
+  assert.equal(imported.run(read).bytes, replacement);
+  replace(definition, false);
+  assert.equal(imported.run({ action: 'listTemplates' }).packages[filename].hasCover, false);
+  assert.equal(imported.run(read).code, 'TEMPLATE_COVER_UNAVAILABLE');
+});
+
 function exportedLevel(html) {
   const match = html.match(/<script id="level" type="application\/octet-stream">([A-Za-z0-9+/=]+)<\/script>/);
   assert.ok(match, 'HTML 应包含可离线读取的关卡数据');
   return JSON.parse(Buffer.from(match[1], 'base64').toString('utf8'));
 }
+
+test('五个随附小游戏插件可独立加载和离线导出', (context) => {
+  const games = ['runner', 'breakout', 'memory', 'snake', 'catch'];
+  const filenames = games.map((game) => `arcade-${game}.jar`);
+  const engine = fixture(context, filenames);
+  for (const filename of filenames) {
+    copyFileSync(join(runtime, 'bundled-arcade', filename), join(engine.plugins, filename));
+  }
+  const listing = engine.run({ action: 'listTemplates' });
+  assert.equal(listing.ok, true);
+  assert.deepEqual(listing.warnings, []);
+  for (const game of games) {
+    const definition = require(`../plugins/arcade/templates/${game}/definition.json`);
+    const template = listing.templates.find((item) => item.id === definition.id);
+    assert.equal(template.pluginFile, `${definition.id}.jar`);
+    assert.equal(template.generationGuide.winCondition, definition.winCondition);
+    const result = engine.run({ action: 'generate', templateId: definition.id, prompt: definition.examplePrompt });
+    assert.equal(result.ok, true, result.message);
+    assert.equal(result.title, definition.example.title);
+    const html = readFileSync(engine.html, 'utf8');
+    assert.deepEqual(exportedLevel(html), definition.example);
+    assert.match(html, /<script>\s*const element/);
+    assert.doesNotMatch(html, /__PLAY__|<script[^>]+src=/);
+  }
+});
 
 test('内置密室输出 HTML 和求解步骤', (context) => {
   const engine = fixture(context);
@@ -237,6 +295,13 @@ test('自由生成把离线依赖问题和原稿交给模型修复', async (cont
   const values = tuningValues(parameters, { jumpHeight: 100 });
   assert.equal(readTuning(tunedHtml(exported, parameters, values))[0].default, 100);
   assert.equal(readTuning(exported)[0].default, 80);
+  const editor = readEditSource(exported, repaired);
+  assert.equal(editor.source, repaired.html);
+  const editedSource = repaired.html.replace('跳跃</button>', '重开 &amp; <span>继续</span></button>');
+  const editedHtml = editor.render(editedSource);
+  assert.deepEqual(readTuning(editedHtml), repaired.tuning);
+  assert.match(editedHtml, /sandbox="allow-scripts"/);
+  assert.equal(readEditSource(editedHtml, { html: editedSource }).source, editedSource);
 
   const failure = await engine.runOnline(request);
   assert.equal(failure.code, 'INVALID_GAME_HTML');

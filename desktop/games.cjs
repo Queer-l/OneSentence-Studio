@@ -1,10 +1,35 @@
 const { randomUUID } = require('node:crypto');
-const { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } = require('node:fs/promises');
+const { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
+const { replaceFile } = require('./config.cjs');
 
 const htmlFile = /\.html?$/i;
 const generatedSuffix = /--[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const maximumRevision = 2 * 1024 * 1024;
+const sandboxFrame = /<body><iframe title="[^"]*" sandbox="allow-scripts" srcdoc="([^"]*)"><\/iframe><\/body>/;
+const htmlEntities = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"' };
+
+function readEditSource(html, level) {
+  const frame = sandboxFrame.exec(html);
+  const source = level?.html;
+  if (!frame || typeof source !== 'string') return { source: html, render: (edited) => edited };
+  const tail = escapeHtml(stripDoctype(source));
+  if (!tail || !frame[1].endsWith(tail)) return { source: html, render: (edited) => edited };
+
+  const end = frame.index + frame[0].indexOf(' srcdoc="') + ' srcdoc="'.length + frame[1].length;
+  return {
+    source,
+    render: (edited) => html.slice(0, end - tail.length) + escapeHtml(stripDoctype(edited)) + html.slice(end)
+  };
+}
+
+function stripDoctype(source) {
+  return source.trim().replace(/^<!doctype\s+html\s*>/i, '');
+}
+
+function escapeHtml(source) {
+  return source.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
 
 function validFilename(filename) {
   return typeof filename === 'string' && !/[/\\:\x00]/.test(filename) && htmlFile.test(filename);
@@ -23,6 +48,10 @@ async function readJson(path) {
 }
 
 function createGameVersions(directory) {
+  function level(filename) {
+    return validFilename(filename) ? readJson(join(directory, filename, 'level.json')) : null;
+  }
+
   async function record(filename, origin, levelFile) {
     const target = join(directory, filename);
     await mkdir(directory, { recursive: true });
@@ -36,17 +65,33 @@ function createGameVersions(directory) {
     }
   }
 
+  async function replaceHtml(filename, path, output, levelFile, staging) {
+    const target = join(directory, filename);
+    const snapshot = join(target, 'level.json');
+    const backup = join(staging, 'previous.level.json');
+    const previous = await regularFile(snapshot);
+    if (previous) await copyFile(snapshot, backup);
+    await mkdir(target, { recursive: true });
+    await replaceFile(levelFile, snapshot);
+    try {
+      await replaceFile(output, path);
+    } catch (error) {
+      if (previous) await replaceFile(backup, snapshot);
+      else await rm(snapshot, { force: true });
+      throw error;
+    }
+  }
+
   async function revision(filename, path, title) {
     if (!validFilename(filename)) return null;
     const info = await regularFile(path);
     if (!info || info.size > 8 * maximumRevision) return null;
     const html = await readFile(path, 'utf8');
-    const sandbox = html.match(/<body><iframe title="[^"]*" sandbox="allow-scripts" srcdoc="([^"]*)"><\/iframe><\/body>/);
-    const stored = await readJson(join(directory, filename, 'level.json'));
-    if (stored?.tuning?.length) return stored;
+    const sandbox = html.match(sandboxFrame);
+    const stored = await level(filename);
+    if (stored?.htmlEdited || stored?.tuning?.length || stored?.html === html.replace(/^\uFEFF/, '')) return stored;
     if (sandbox) {
-      const entities = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"' };
-      const original = sandbox[1].replace(/&(?:amp|lt|gt|quot);/g, (entity) => entities[entity])
+      const original = sandbox[1].replace(/&(?:amp|lt|gt|quot);/g, (entity) => htmlEntities[entity])
         .replace(/\n<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy"[^\n]*>\n/, '\n');
       if (!stored || original.includes('window.gameForgeLevel = JSON.parse')) return { title, html: original };
     }
@@ -82,6 +127,8 @@ function createGameVersions(directory) {
 
   return {
     record,
+    replaceHtml,
+    level,
     revision,
     nextVersion,
     origin: (filename) => validFilename(filename) ? readJson(join(directory, filename, 'origin.json')) : null,
@@ -155,4 +202,4 @@ function createGameLibrary(directory) {
   return { directory, prepare, publish, list, find, saveDraft };
 }
 
-module.exports = { createGameLibrary, createGameVersions };
+module.exports = { createGameLibrary, createGameVersions, readEditSource };

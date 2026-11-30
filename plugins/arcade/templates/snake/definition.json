@@ -1,0 +1,52 @@
+{
+  "id": "arcade-snake",
+  "name": "贪吃蛇",
+  "description": "转向吃掉果实，让蛇变长，避免撞墙或撞到身体。",
+  "gameplay": "用方向键或方向按钮控制蛇。",
+  "winCondition": "吃到指定数量的果实。",
+  "validation": "检查目标数量和移动速度。",
+  "promptHint": "描述场景、果实目标和移动速度。",
+  "examplePrompt": "做一个温室贪吃蛇关卡，吃 10 个果实，速度适中。",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "title",
+      "theme",
+      "goal",
+      "speed"
+    ],
+    "properties": {
+      "title": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 60,
+        "description": "游戏名称"
+      },
+      "theme": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 60,
+        "description": "场景主题"
+      },
+      "goal": {
+        "type": "integer",
+        "minimum": 5,
+        "maximum": 20,
+        "description": "要收集的果实数"
+      },
+      "speed": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 5,
+        "description": "移动速度档位"
+      }
+    }
+  },
+  "example": {
+    "title": "温室寻果",
+    "theme": "玻璃温室",
+    "goal": 10,
+    "speed": 3
+  }
+}

@@ -2,11 +2,11 @@ const { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } = require('ele
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { constants, existsSync } = require('node:fs');
-const { mkdir, mkdtemp, rm, copyFile, readFile, realpath, stat, writeFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readdir, rm, copyFile, readFile, realpath, stat, writeFile } = require('node:fs/promises');
 const { basename, join, resolve, relative, isAbsolute } = require('node:path');
 const os = require('node:os');
 const { createConfigStore, modelProfiles, activeProfileId, settings, profileFromInput, replaceFile } = require('./config.cjs');
-const { createGameLibrary, createGameVersions } = require('./games.cjs');
+const { createGameLibrary, createGameVersions, readEditSource } = require('./games.cjs');
 const { createPreview } = require('./preview.cjs');
 const { readTuning, tunedHtml } = require('./tuning.cjs');
 
@@ -26,8 +26,10 @@ let temporaryRoot;
 let resultFilename;
 let generating = false;
 let savingTuning = false;
+let changingGames = false;
 let changingModel = false;
 let packagingTemplate = false;
+const maxCoverBytes = 1024 * 1024;
 
 function failure(code, message) {
   return { ok: false, code, message };
@@ -63,6 +65,7 @@ function runEngine(request, out, apiKey) {
       stdio: ['pipe', 'pipe', 'pipe']
     });
     const output = [];
+    const outputLimit = request.action === 'readTemplateCover' ? Math.ceil(maxCoverBytes / 3) * 4 + 1024 : 256_000;
     let length = 0;
     let diagnostics = '';
     const timer = setTimeout(() => {
@@ -71,7 +74,7 @@ function runEngine(request, out, apiKey) {
     }, request.action === 'generate' ? 105_000 : 70_000);
     child.stdout.on('data', (chunk) => {
       length += chunk.length;
-      if (length > 256_000) {
+      if (length > outputLimit) {
         child.kill();
         settle(failure('ENGINE_PROTOCOL', '生成引擎返回的数据过多。'));
       } else {
@@ -129,9 +132,31 @@ register('forge:games', async () => {
 });
 
 register('forge:save-game', async (filename) => {
-  return await gameLibrary.saveDraft(generatedGames, filename)
-    ? { ok: true }
-    : failure('GAME_NOT_FOUND', '游戏文件不存在。');
+  if (changingGames) return failure('BUSY', '当前有游戏正在处理，请稍后保存。');
+  changingGames = true;
+  try {
+    return await gameLibrary.saveDraft(generatedGames, filename)
+      ? { ok: true }
+      : failure('GAME_NOT_FOUND', '游戏文件不存在。');
+  } finally {
+    changingGames = false;
+  }
+});
+
+register('forge:delete-game', async (filename) => {
+  if (generating || savingTuning || changingGames) return failure('BUSY', '当前有游戏正在处理，请稍后删除。');
+  changingGames = true;
+  try {
+    const path = await gameLibrary.find(filename);
+    if (!path) return failure('GAME_NOT_FOUND', '找不到这个游戏，请刷新游戏库。');
+    await shell.trashItem(path);
+    return { ok: true };
+  } catch (error) {
+    console.error(error.message);
+    return failure('DELETE_GAME_FAILED', '无法将游戏移入回收站，请重试。');
+  } finally {
+    changingGames = false;
+  }
 });
 
 register('forge:open-games', async () => {
@@ -154,7 +179,7 @@ register('forge:plugins', async () => {
     .filter((name) => typeof name === 'string')
     .sort()
     .map((name) => ({ name, enabled: enabled.has(name), installed: installed.includes(name) }));
-  const customTemplates = (config.customTemplates || []).map(({ html, ...definition }) => ({
+  const customTemplates = (config.customTemplates || []).map(({ html, cover, ...definition }) => ({
     ...definition, htmlName: html?.name
   }));
   return { ok: true, plugins, customTemplates };
@@ -187,6 +212,14 @@ async function packageTemplate(input) {
     }
     definition.html = html;
   }
+  if (input.cover != null) {
+    const cover = input.cover;
+    if (typeof cover !== 'string' || cover.length > Math.ceil(maxCoverBytes / 3) * 4 ||
+        !/^[A-Za-z0-9+/]+={0,2}$/.test(cover) || Buffer.from(cover, 'base64').length > maxCoverBytes) {
+      return failure('INVALID_TEMPLATE_COVER', '请选择不超过 1 MB 的 PNG、JPEG 或 WebP 图片。');
+    }
+    definition.cover = cover;
+  }
   const existing = input.filename;
   const legacyId = input.legacyId;
   if (existing != null && (typeof existing !== 'string' || !(await configStore.pluginNames()).includes(existing))) {
@@ -210,7 +243,8 @@ async function packageTemplate(input) {
   const staging = await mkdtemp(join(configStore.pluginDirectory, '.package-'));
   try {
     const request = existing
-      ? { action: 'repackageTemplate', filename, definition, keepHtml: input.keepHtml === true }
+      ? { action: 'repackageTemplate', filename, definition, keepHtml: input.keepHtml === true,
+          keepCover: input.keepCover !== false && !definition.cover }
       : { action: 'packageTemplate', definition };
     const result = await runEngine(request, staging);
     if (!result.ok) return result;
@@ -243,6 +277,13 @@ register('forge:create-template', async (input) => {
   } finally {
     packagingTemplate = false;
   }
+});
+
+register('forge:template-cover', async (filename) => {
+  if (typeof filename !== 'string' || !(await configStore.pluginNames()).includes(filename)) {
+    return failure('PLUGIN_NOT_FOUND', '找不到插件文件，请刷新模板管理页。');
+  }
+  return runEngine({ action: 'readTemplateCover', filename }, temporaryRoot);
 });
 
 register('forge:export-plugin', async (name) => {
@@ -366,7 +407,7 @@ register('forge:test-model', async (id) => {
 });
 
 register('forge:generate', async (input) => {
-  if (generating || savingTuning || changingModel) return failure('BUSY', '请等待当前操作完成后再生成。');
+  if (generating || savingTuning || changingGames || changingModel) return failure('BUSY', '请等待当前操作完成后再生成。');
   if (typeof input?.prompt !== 'string' || input.prompt.length > 500 ||
       (input.templateId != null && typeof input.templateId !== 'string')) {
     return failure('INVALID_PROMPT', '请输入 1 至 500 字的游戏描述。');
@@ -398,12 +439,15 @@ register('forge:generate', async (input) => {
       const source = await findGeneratedGame(revision.filename);
       if (!source) return failure('REVISION_NOT_FOUND', '找不到选中的旧版 HTML。');
       const base = await gameVersions.origin(revision.filename);
-      if (base && (base.templateId !== input.templateId || (origin && base.taskId !== origin.taskId))) {
+      const title = typeof revision.title === 'string' ? revision.title.slice(0, 100) : '原版本';
+      const level = await gameVersions.revision(revision.filename, source, title);
+      if (!level) return failure('INVALID_REVISION', '无法读取这个版本的游戏数据。');
+      const { htmlEdited, ...previousLevel } = level;
+      if (base && ((!htmlEdited && base.templateId !== input.templateId) || (origin && base.taskId !== origin.taskId))) {
         return failure('INVALID_REVISION', '选中的版本与当前任务或模板不匹配。');
       }
-      const title = typeof revision.title === 'string' ? revision.title.slice(0, 100) : '原版本';
-      request.previousLevel = await gameVersions.revision(revision.filename, source, title);
-      if (!request.previousLevel) return failure('INVALID_REVISION', '无法读取这个版本的游戏数据。');
+      request.previousLevel = htmlEdited ? previousLevel : level;
+      if (htmlEdited) request.templateId = 'blank';
       if (Buffer.byteLength(JSON.stringify(request), 'utf8') > 2 * 1024 * 1024) {
         return failure('REVISION_TOO_LARGE', '原版本数据超过 2 MB，无法发送给模型。');
       }
@@ -421,7 +465,8 @@ register('forge:generate', async (input) => {
     }
     const { title, templateId, solution, modelMode } = result;
     const provenance = origin ? {
-      taskId: origin.taskId, taskName: origin.taskName, templateName: origin.templateName, templateId,
+      taskId: origin.taskId, taskName: origin.taskName,
+      templateName: templateId === input.templateId ? origin.templateName : '空模板', templateId,
       version: await gameVersions.nextVersion(origin.taskId, origin.version),
       ...(revision && { baseVersion: origin.baseVersion, baseFilename: revision.filename })
     } : undefined;
@@ -440,6 +485,111 @@ async function findGeneratedGame(filename) {
   return await generatedGames.find(filename) || await gameLibrary.find(filename);
 }
 
+const maxEditorBytes = 1024 * 1024;
+
+async function readHtmlSource(path) {
+  const info = await stat(path);
+  if (!info.isFile() || info.size > maxEditorBytes) return null;
+  const bytes = await readFile(path);
+  if (bytes.length > maxEditorBytes) return null;
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+register('forge:open-html', async () => {
+  const selection = await dialog.showOpenDialog(window, {
+    title: '打开 HTML',
+    properties: ['openFile'],
+    filters: [{ name: 'HTML 文档', extensions: ['html', 'htm'] }]
+  });
+  if (selection.canceled) return { ok: true, canceled: true };
+  const path = selection.filePaths[0];
+  const source = /\.html?$/i.test(path) ? await readHtmlSource(path) : null;
+  if (!source?.trim()) return failure('INVALID_HTML_FILE', '请选择不超过 1 MB 的非空 UTF-8 HTML 文件。');
+  const filename = basename(path);
+  return { ok: true, title: filename.replace(/\.html?$/i, ''), filename, source };
+});
+
+async function editableGame(filename, library = false) {
+  const path = library ? await gameLibrary.find(filename) : await findGeneratedGame(filename);
+  if (!path) return null;
+  const html = await readHtmlSource(path);
+  if (html == null) return null;
+  return { path, ...readEditSource(html, await gameVersions.level(filename)) };
+}
+
+register('forge:read-html', async (input) => {
+  const { filename, library } = typeof input === 'string' ? { filename: input } : input ?? {};
+  const game = await editableGame(filename, library === true);
+  return game ? { ok: true, source: game.source }
+    : failure('INVALID_HTML_FILE', '找不到 HTML，或文件不是 1 MB 以内的 UTF-8 文档。');
+});
+
+register('forge:save-html-edit', async (input) => {
+  if (generating || savingTuning || changingGames) return failure('BUSY', '当前有游戏正在处理，请稍后保存。');
+  const { source, title, baseFilename, origin, mode = 'task' } = input ?? {};
+  const imported = baseFilename == null;
+  const toLibrary = mode !== 'task';
+  if (typeof source !== 'string' || !source.trim() || Buffer.byteLength(source, 'utf8') > maxEditorBytes ||
+      typeof title !== 'string' || !title.trim() || title.length > 100 ||
+      !['task', 'copy', 'overwrite'].includes(mode) || (mode === 'overwrite' && imported) ||
+      ((!toLibrary || origin != null) && (
+        typeof origin?.taskId !== 'string' || !origin.taskId || origin.taskId.length > 100 ||
+        typeof origin.taskName !== 'string' || origin.taskName.length > 100 ||
+        !Number.isSafeInteger(origin.version) || origin.version < 1 ||
+        (!imported && (!Number.isSafeInteger(origin.baseVersion) || origin.baseVersion < 1 || origin.baseVersion >= origin.version))))) {
+    return failure('INVALID_HTML_EDIT', '请填写标题，并输入不超过 1 MB 的 HTML 源码。');
+  }
+  changingGames = true;
+  let directory;
+  try {
+    const base = imported ? null : await editableGame(baseFilename, toLibrary);
+    const storedOrigin = base && await gameVersions.origin(baseFilename);
+    if (!imported && (!base || (storedOrigin && (!toLibrary || origin) &&
+        (storedOrigin.taskId !== origin.taskId || storedOrigin.version !== origin.baseVersion)))) {
+      return failure('INVALID_REVISION', '找不到原版本，或原版本不属于当前任务。');
+    }
+    const html = base ? base.render(source) : source;
+    const encoded = '\uFEFF' + html.replace(/^\uFEFF/, '');
+    if (Buffer.byteLength(encoded, 'utf8') > maxEditorBytes) {
+      return failure('INVALID_HTML_EDIT', '保存后的 HTML 超过 1 MB，请缩减源码。');
+    }
+    const library = toLibrary ? gameLibrary : generatedGames;
+    await library.prepare();
+    directory = await mkdtemp(join(library.directory, '.html-edit-'));
+    const output = join(directory, 'game.html');
+    const levelFile = join(directory, 'game.level.json');
+    const level = { title, html: source };
+    const parameters = readTuning(html);
+    if (parameters.length && html !== source) level.tuning = parameters;
+    if (mode === 'overwrite') level.htmlEdited = true;
+    await Promise.all([
+      writeFile(output, encoded, 'utf8'),
+      writeFile(levelFile, JSON.stringify(level), 'utf8')
+    ]);
+    if (mode === 'overwrite') {
+      await gameVersions.replaceHtml(baseFilename, base.path, output, levelFile, directory);
+      return { ok: true, title, filename: baseFilename, origin: storedOrigin, solution: [], savedToLibrary: true, htmlEdited: true };
+    }
+    const taskSource = origin ?? storedOrigin;
+    const baseVersion = storedOrigin?.version ?? origin?.baseVersion;
+    const provenance = taskSource ? {
+      taskId: taskSource.taskId, taskName: taskSource.taskName, templateId: 'blank',
+      templateName: imported ? '导入 HTML' : '编辑 HTML',
+      version: await gameVersions.nextVersion(taskSource.taskId, origin?.version ?? baseVersion + 1),
+      ...(!imported && { baseFilename, baseVersion })
+    } : undefined;
+    const filename = basename(await library.publish(output, title, provenance && gameVersions, provenance, levelFile));
+    return { ok: true, title, filename, origin: provenance, solution: [], savedToLibrary: toLibrary };
+  } finally {
+    if (directory) await rm(directory, { recursive: true, force: true }).catch(console.error);
+    changingGames = false;
+  }
+});
+
 async function openPreview(source, title, theme) {
   const displayName = typeof title === 'string' && title.trim() ? title.trim().slice(0, 160) : basename(source);
   const filename = basename(source);
@@ -455,7 +605,7 @@ async function openPreview(source, title, theme) {
 }
 
 async function saveTunedGame(baseFilename, title, html, parameters, values) {
-  if (generating || savingTuning) return failure('BUSY', '当前有游戏正在处理，请稍后保存。');
+  if (generating || savingTuning || changingGames) return failure('BUSY', '当前有游戏正在处理，请稍后保存。');
   savingTuning = true;
   let directory;
   try {
@@ -526,8 +676,39 @@ async function initializeInstalledRuntime() {
   }
 }
 
+async function initializeArcadePlugins() {
+  const source = join(installed && !process.env.GAMEFORGE_HOME ? bundledRuntime : home, 'bundled-arcade');
+  let files;
+  try {
+    files = await readdir(source, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  await mkdir(configStore.pluginDirectory, { recursive: true });
+  const added = [];
+  try {
+    for (const entry of files) {
+      if (!entry.isFile() || !/^arcade-[a-z0-9-]+\.jar$/.test(entry.name)) continue;
+      try {
+        await copyFile(join(source, entry.name), join(configStore.pluginDirectory, entry.name), constants.COPYFILE_EXCL);
+        added.push(entry.name);
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+      }
+    }
+    if (added.length) await configStore.update((config) => {
+      config.enabledPlugins = [...new Set([...(config.enabledPlugins || []), ...added])];
+    });
+  } catch (error) {
+    await Promise.all(added.map((name) => rm(join(configStore.pluginDirectory, name), { force: true }).catch(console.error)));
+    throw error;
+  }
+}
+
 app.whenReady().then(async () => {
   await initializeInstalledRuntime();
+  await initializeArcadePlugins();
   temporaryRoot = await mkdtemp(join(os.tmpdir(), 'gameforge-'));
   showPreview = createPreview();
   window = new BrowserWindow({

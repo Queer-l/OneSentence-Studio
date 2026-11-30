@@ -3,5 +3,6 @@ target/
 runtime/
 out/
 /games/
+/desktop/editor-assets/
 .env
 *.log

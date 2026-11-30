@@ -12,7 +12,7 @@ public record EngineConfig(String modelMode, String modelBaseUrl, String modelNa
                            List<String> enabledPlugins, String modelFormat,
                            List<CustomTemplateDefinition> customTemplates) {
     public record CustomTemplateDefinition(String id, String name, String description, String baseId,
-                                           String defaults, TemplateHtml html) {}
+                                           String defaults, TemplateHtml html, byte[] cover) {}
 
     public record TemplateHtml(String name, String source) {}
 

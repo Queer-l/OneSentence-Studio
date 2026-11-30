@@ -1,0 +1,52 @@
+{
+  "id": "arcade-breakout",
+  "name": "弹球打砖块",
+  "description": "控制挡板反弹小球，清空层层砖块。",
+  "gameplay": "用 ←、→ 或在场地滑动移动挡板。",
+  "winCondition": "用三条命打掉所有砖块。",
+  "validation": "检查砖块行数和弹球速度的取值。",
+  "promptHint": "描述砖块阵列主题、行数和球速。",
+  "examplePrompt": "做一个糖果工厂打砖块关卡，四行砖块，球速偏慢。",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "title",
+      "theme",
+      "rows",
+      "speed"
+    ],
+    "properties": {
+      "title": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 60,
+        "description": "游戏名称"
+      },
+      "theme": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 60,
+        "description": "场景主题"
+      },
+      "rows": {
+        "type": "integer",
+        "minimum": 3,
+        "maximum": 6,
+        "description": "砖块行数，每行九块"
+      },
+      "speed": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 5,
+        "description": "球速档位"
+      }
+    }
+  },
+  "example": {
+    "title": "糖果风暴",
+    "theme": "糖果工厂",
+    "rows": 4,
+    "speed": 2
+  }
+}

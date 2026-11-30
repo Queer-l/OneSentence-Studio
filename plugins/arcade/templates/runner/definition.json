@@ -1,0 +1,52 @@
+{
+  "id": "arcade-runner",
+  "name": "节奏跑酷",
+  "description": "跳过连续出现的路障，保持节奏抵达终点。",
+  "gameplay": "用空格、↑ 或触屏跳过障碍。",
+  "winCondition": "避开所有路障并通过指定数量。",
+  "validation": "检查路障数量与奔跑速度的取值。",
+  "promptHint": "描述赛道主题、障碍数量和速度。",
+  "examplePrompt": "在霓虹屋顶跑酷，以中等速度跳过 10 个路障。",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "title",
+      "theme",
+      "goal",
+      "speed"
+    ],
+    "properties": {
+      "title": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 60,
+        "description": "游戏名称"
+      },
+      "theme": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 60,
+        "description": "场景主题"
+      },
+      "goal": {
+        "type": "integer",
+        "minimum": 6,
+        "maximum": 25,
+        "description": "要越过的路障数"
+      },
+      "speed": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 5,
+        "description": "奔跑速度档位"
+      }
+    }
+  },
+  "example": {
+    "title": "霓虹屋顶",
+    "theme": "夜间天际线",
+    "goal": 10,
+    "speed": 3
+  }
+}

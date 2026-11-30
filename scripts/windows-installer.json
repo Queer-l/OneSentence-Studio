@@ -8,12 +8,14 @@
   },
   "files": [
     "desktop/**/*",
+    "!desktop/html-*.mjs",
     "package.json",
     "LICENSE"
   ],
   "extraResources": [
     { "from": "runtime/gameforge.jar", "to": "gameforge/gameforge.jar" },
     { "from": "runtime/plugins/grid-maze.jar", "to": "gameforge/plugins/grid-maze.jar" },
+    { "from": "runtime/bundled-arcade", "to": "gameforge/bundled-arcade", "filter": ["*.jar"] },
     { "from": "runtime-config.example.json", "to": "gameforge/config.json" },
     { "from": "runtime/installer-java", "to": "gameforge/java" }
   ],

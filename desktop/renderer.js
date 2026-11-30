@@ -23,7 +23,8 @@ let settingsBusy = false;
 
 function updateForm() {
   const base = revisionBase(activeTask);
-  const missingTemplate = base && base.templateId !== 'blank' && !templates.some((item) => item.id === base.templateId);
+  const missingTemplate = base && !base.result.htmlEdited && base.templateId !== 'blank' &&
+    !templates.some((item) => item.id === base.templateId);
   byId('count').textContent = prompt.value.length + ' / 500';
   button.disabled = !activeTask || busy || !ready || !prompt.value.trim() || Boolean(base && (!onlineModel || missingTemplate));
   const notice = byId('revision-notice');
@@ -121,8 +122,49 @@ const useTemplate = byId('use-template');
 const toggleTemplate = byId('toggle-template');
 const exportTemplatePlugin = byId('export-template-plugin');
 const editTemplateButton = byId('edit-template');
+const coverTypes = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+const coverLoads = new Map();
+const imageUpdates = new WeakMap();
+let templateCoverObserver;
+
+function templateCoverSource(item) {
+  if (!item?.hasCover) return undefined;
+  const name = item.plugin.name;
+  if (!coverLoads.has(name)) {
+    coverLoads.set(name, window.forge.templateCover(name).then((result) => (
+      result.ok && Object.values(coverTypes).includes(result.mime) ? `data:${result.mime};base64,${result.bytes}` : undefined
+    )).catch(() => undefined));
+  }
+  return coverLoads.get(name);
+}
+
+async function showTemplateCover(image, source) {
+  const update = {};
+  imageUpdates.set(image, update);
+  image.hidden = true;
+  image.removeAttribute('src');
+  const url = await source;
+  if (!url || imageUpdates.get(image) !== update) return;
+  image.src = url;
+  try {
+    await image.decode();
+    if (imageUpdates.get(image) === update) image.hidden = false;
+  } catch {
+    if (imageUpdates.get(image) === update) image.removeAttribute('src');
+  }
+}
 
 function renderCatalog(plugins, customTemplates) {
+  coverLoads.clear();
+  templateCoverObserver?.disconnect();
+  templateCoverObserver = new IntersectionObserver((entries, observer) => {
+    for (const { isIntersecting, target } of entries) {
+      if (!isIntersecting || !target.isConnected) continue;
+      observer.unobserve(target);
+      const item = catalog.find((entry) => entry.key === target.dataset.templateKey);
+      showTemplateCover(target.querySelector('.template-card-image'), templateCoverSource(item));
+    }
+  });
   const blank = templates.find((item) => item.id === 'blank');
   const builtins = blank ? [{
     key: 'builtin:blank', templateId: blank.id, name: blank.name,
@@ -145,6 +187,7 @@ function renderCatalog(plugins, customTemplates) {
       baseName: loaded?.baseName,
       defaults: details?.defaults,
       htmlName: details?.htmlName,
+      hasCover: Boolean(packageInfo?.hasCover),
       artwork: maze ? 'maze' : 'plugin',
       editable: Boolean(packageInfo),
       status,
@@ -169,6 +212,7 @@ function renderCatalog(plugins, customTemplates) {
     if (item.artwork) card.dataset.artwork = item.artwork;
     card.querySelector('.template-card-name').textContent = item.name;
     card.querySelector('.template-card-status').textContent = item.status;
+    if (item.hasCover) templateCoverObserver.observe(card);
     card.addEventListener('click', () => {
       selectedTemplate = item.key;
       renderTemplateDetails();
@@ -185,6 +229,7 @@ function renderTemplateDetails() {
   for (const card of templateGrid.children) {
     card.setAttribute('aria-pressed', String(Boolean(item) && card.dataset.templateKey === selectedTemplate));
   }
+  showTemplateCover(byId('template-detail-cover'), templateCoverSource(item));
   if (!item) {
     if (templateDetails.open) templateDetails.close();
     return;
@@ -313,14 +358,23 @@ const templateHtml = byId('new-template-html');
 const removeTemplateHtml = byId('remove-template-html');
 const describeTemplateHtml = byId('describe-template-html');
 const existingTemplateHtml = byId('existing-template-html');
+const templateCover = byId('new-template-cover');
+const removeTemplateCover = byId('remove-template-cover');
+const templateCoverPreview = byId('new-template-cover-preview');
 let editingTemplate;
 let keepTemplateHtml = false;
+let keepTemplateCover = false;
+let chosenTemplateCover;
 
 function setTemplateCreatorBusy(busy) {
   saveNewTemplate.disabled = busy || !ready;
   closeTemplateCreator.disabled = busy;
   templateHtml.disabled = busy;
   removeTemplateHtml.disabled = busy;
+  templateCover.disabled = busy;
+  removeTemplateCover.disabled = busy;
+  removeTemplateCover.hidden = !keepTemplateCover && !chosenTemplateCover;
+  removeTemplateCover.textContent = chosenTemplateCover ? '清除所选图片' : '移除图片';
   removeTemplateHtml.hidden = !keepTemplateHtml && !templateHtml.files.length;
   removeTemplateHtml.textContent = templateHtml.files.length ? '清除所选文件' : '移除已有 HTML';
   existingTemplateHtml.hidden = !keepTemplateHtml;
@@ -349,10 +403,38 @@ async function readTemplateHtml() {
   return null;
 }
 
+async function readTemplateCover(file) {
+  const extension = /\.(png|jpe?g|webp)$/i.exec(file.name)?.[1].toLowerCase();
+  const mime = coverTypes[extension];
+  if (!mime || !file.size || file.size > 1024 * 1024) {
+    throw new Error('请选择不超过 1 MB 的 PNG、JPEG 或 WebP 图片。');
+  }
+  const source = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('无法读取展示图片。'));
+    reader.readAsDataURL(file);
+  });
+  const bytes = source.slice(source.indexOf(',') + 1);
+  const url = `data:${mime};base64,${bytes}`;
+  const image = new Image();
+  image.src = url;
+  await image.decode().catch(() => { throw new Error('无法打开这张图片，请检查文件是否损坏。'); });
+  return { url, bytes };
+}
+
+function refreshTemplateCoverPreview() {
+  showTemplateCover(templateCoverPreview, chosenTemplateCover?.url ??
+    (keepTemplateCover ? templateCoverSource(editingTemplate) : undefined));
+}
+
 function openTemplateEditor(item) {
   editingTemplate = item;
   keepTemplateHtml = Boolean(item?.htmlName);
+  keepTemplateCover = Boolean(item?.hasCover);
+  chosenTemplateCover = undefined;
   templateCreatorForm.reset();
+  refreshTemplateCoverPreview();
   byId('template-creator-title').textContent = item ? '编辑模板' : '创建模板';
   saveNewTemplate.textContent = item ? '保存并重新打包' : '生成插件 JAR';
   for (const field of ['name', 'description', 'defaults']) {
@@ -372,6 +454,29 @@ editTemplateButton.addEventListener('click', () => {
 templateHtml.addEventListener('change', () => {
   setTemplateCreatorBusy(false);
   feedback('template-creator-status', '');
+});
+templateCover.addEventListener('change', async () => {
+  chosenTemplateCover = undefined;
+  setTemplateCreatorBusy(true);
+  feedback('template-creator-status', '');
+  try {
+    if (templateCover.files.length) chosenTemplateCover = await readTemplateCover(templateCover.files[0]);
+  } catch (error) {
+    templateCover.value = '';
+    feedback('template-creator-status', error.message, true);
+  } finally {
+    refreshTemplateCoverPreview();
+    setTemplateCreatorBusy(false);
+  }
+});
+removeTemplateCover.addEventListener('click', () => {
+  if (!chosenTemplateCover) keepTemplateCover = false;
+  chosenTemplateCover = undefined;
+  templateCover.value = '';
+  refreshTemplateCoverPreview();
+  setTemplateCreatorBusy(false);
+  feedback('template-creator-status', '');
+  templateCover.focus();
 });
 removeTemplateHtml.addEventListener('click', () => {
   if (!templateHtml.files.length) keepTemplateHtml = false;
@@ -416,11 +521,13 @@ templateCreatorForm.addEventListener('submit', async (event) => {
     const html = await readTemplateHtml();
     if (html === null) return;
     if (html) definition.html = html;
+    if (chosenTemplateCover) definition.cover = chosenTemplateCover.bytes;
     const editing = editingTemplate;
     if (editing) {
       if (editing.plugin) definition.filename = editing.plugin.name;
       else definition.legacyId = editing.templateId;
       definition.keepHtml = !html && keepTemplateHtml;
+      definition.keepCover = !chosenTemplateCover && keepTemplateCover;
     }
     const result = await window.forge.createTemplate(definition);
     if (!result.ok) {
@@ -685,6 +792,8 @@ function showGameName(card, name) {
   card.querySelector('h2, h3').textContent = name;
   card.querySelector('.game-card-play, .chat-play').setAttribute('aria-label', '试玩 ' + name);
   card.querySelector('.rename-game').setAttribute('aria-label', '重命名 ' + name);
+  card.querySelector('.game-card-edit')?.setAttribute('aria-label', '编辑 HTML ' + name);
+  card.querySelector('.game-card-delete')?.setAttribute('aria-label', '删除 ' + name);
 }
 
 function previewRequest(card, filename) {
@@ -713,51 +822,77 @@ byId('rename-game-form').addEventListener('submit', (event) => {
     renameGameInput.focus();
     return;
   }
-  const updatedNames = { ...gameNames, [renamingFilename]: name };
+  if (storeGameName(renamingFilename, name, 'rename-game-status')) renameGameDialog.close();
+});
+
+function storeGameName(filename, name, status) {
+  const updatedNames = { ...gameNames, [filename]: name };
   try {
     localStorage.setItem(gameNamesKey, JSON.stringify(updatedNames));
   } catch {
-    feedback('rename-game-status', '无法保存名称，请重试。', true);
-    return;
+    feedback(status, '无法保存名称，请重试。', true);
+    return false;
   }
   gameNames = updatedNames;
   for (const card of document.querySelectorAll('[data-game-filename]')) {
-    if (card.dataset.gameFilename === renamingFilename) showGameName(card, name);
+    if (card.dataset.gameFilename === filename) showGameName(card, name);
   }
-  if (revisionBase(activeTask)?.result.filename === renamingFilename) showRevision();
-  renameGameDialog.close();
-});
+  if (revisionBase(activeTask)?.result.filename === filename) showRevision();
+  return true;
+}
 
 const gamesGrid = byId('games-grid');
 const gamesEmpty = byId('games-empty');
 const refreshGamesButton = byId('refresh-games');
+const refreshWorkbenchButton = byId('refresh-workbench-files');
+const workbenchFiles = byId('workbench-files');
+const deleteGameDialog = byId('delete-game-dialog');
+const confirmGameDelete = byId('confirm-game-delete');
+const cancelGameDelete = byId('cancel-game-delete');
 const gameDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 let gamesRequest = 0;
+let deletingGame;
 
 async function refreshGames() {
   const request = ++gamesRequest;
   refreshGamesButton.disabled = true;
+  refreshWorkbenchButton.disabled = true;
   gamesGrid.setAttribute('aria-busy', 'true');
+  workbenchFiles.setAttribute('aria-busy', 'true');
   feedback('games-status', '');
+  feedback('workbench-files-status', '');
   try {
     const result = await window.forge.games();
     if (request !== gamesRequest) return;
     if (!result.ok) throw new Error(result.message);
+    const availableGames = new Set(result.games.map((game) => game.filename));
     const savedOrigins = new Map();
+    let restored = false;
     for (const task of tasks.items) {
       let version = 0;
       for (const turn of task.turns) {
-        if (turn.result?.ok) savedOrigins.set(turn.result.filename, gameOrigin(task, turn, ++version));
+        if (!turn.result?.ok) continue;
+        const { filename, deleted } = turn.result;
+        savedOrigins.set(filename, gameOrigin(task, turn, ++version));
+        if (deleted && availableGames.has(filename)) {
+          delete turn.result.deleted;
+          restored = true;
+        }
       }
     }
-    const cards = result.games.map((game) => {
+    if (restored) {
+      saveTasks(undefined, undefined, 'games-status');
+      renderConversation();
+    }
+    const games = result.games.map((game) => ({ ...game, origin: game.origin ?? savedOrigins.get(game.filename) }));
+    const cards = games.map((game) => {
       const card = byId('game-card').content.firstElementChild.cloneNode(true);
       card.querySelector('.game-card-name').title = game.filename;
       bindGameName(card, game.filename, game.title);
       const date = card.querySelector('time');
       date.dateTime = new Date(game.modifiedAt).toISOString();
       date.textContent = gameDate.format(game.modifiedAt);
-      const origin = game.origin ?? savedOrigins.get(game.filename);
+      const { origin } = game;
       const sourceTask = origin && tasks.items.find((task) => task.id === origin.taskId);
       card.querySelector('.game-card-origin').textContent = origin
         ? '任务：' + (sourceTask ? taskTitle(sourceTask) : origin.taskName) +
@@ -776,37 +911,92 @@ async function refreshGames() {
       });
       const play = card.querySelector('.game-card-play');
       play.addEventListener('click', () => runLibraryAction(() => window.forge.playGame(previewRequest(card, game.filename))));
+      card.querySelector('.game-card-edit').addEventListener('click', () => runLibraryAction(() => editLibraryHtml(game)));
+      card.querySelector('.game-card-delete').addEventListener('click', () => {
+        deletingGame = game.filename;
+        byId('delete-game-description').textContent = '将「' + card.querySelector('h2').textContent + '」移入系统回收站？';
+        feedback('delete-game-status', '');
+        deleteGameDialog.showModal();
+      });
       return card;
     });
     gamesGrid.replaceChildren(...cards);
+    renderWorkbenchFiles(games);
     gamesEmpty.hidden = cards.length > 0;
     gamesEmpty.firstElementChild.textContent = '游戏库为空。生成游戏或将 HTML 文件放入 games 目录。';
+    return true;
   } catch {
     if (request !== gamesRequest) return;
     if (!gamesGrid.childElementCount) {
       gamesEmpty.firstElementChild.textContent = '游戏库读取失败。';
     }
     feedback('games-status', '无法读取游戏库，请刷新重试。', true);
+    feedback('workbench-files-status', '无法读取游戏库，请刷新重试。', true);
   } finally {
     if (request === gamesRequest) {
       refreshGamesButton.disabled = false;
+      refreshWorkbenchButton.disabled = false;
       gamesGrid.removeAttribute('aria-busy');
+      workbenchFiles.removeAttribute('aria-busy');
     }
   }
 }
 
-async function runLibraryAction(action) {
-  feedback('games-status', '');
+async function runLibraryAction(action, status = 'games-status') {
+  feedback(status, '');
   try {
     const result = await action();
-    if (!result.ok) feedback('games-status', result.message, true);
+    if (!result.ok) feedback(status, result.message, true);
   } catch {
-    feedback('games-status', '操作失败，请重试。', true);
+    feedback(status, '操作失败，请重试。', true);
   }
 }
 
 refreshGamesButton.addEventListener('click', refreshGames);
+refreshWorkbenchButton.addEventListener('click', refreshGames);
 byId('open-games').addEventListener('click', () => runLibraryAction(window.forge.openGames));
+cancelGameDelete.addEventListener('click', () => deleteGameDialog.close());
+deleteGameDialog.addEventListener('cancel', (event) => {
+  if (confirmGameDelete.disabled) event.preventDefault();
+});
+byId('delete-game-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (confirmGameDelete.disabled) return;
+  const filename = deletingGame;
+  confirmGameDelete.disabled = true;
+  cancelGameDelete.disabled = true;
+  feedback('delete-game-status', '');
+  try {
+    const response = await window.forge.deleteGame(filename);
+    if (!response.ok) {
+      feedback('delete-game-status', response.message, true);
+      return;
+    }
+    let changed = false;
+    for (const task of tasks.items) {
+      for (const turn of task.turns) {
+        if (turn.result?.filename !== filename) continue;
+        turn.result.deleted = true;
+        changed = true;
+      }
+      if (task.revisionBase === filename) delete task.revisionBase;
+    }
+    deleteGameDialog.close();
+    const refreshed = await refreshGames();
+    if (refreshed) feedback('games-status', '游戏已移入回收站。');
+    if (changed) {
+      showTaskComposer();
+      renderConversation();
+      saveTasks(undefined, undefined, 'games-status');
+    }
+    refreshGamesButton.focus();
+  } catch {
+    feedback('delete-game-status', '无法删除游戏，请重试。', true);
+  } finally {
+    confirmGameDelete.disabled = false;
+    cancelGameDelete.disabled = false;
+  }
+});
 
 const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
 function activate(tab, focus = false) {
@@ -819,7 +1009,8 @@ function activate(tab, focus = false) {
   if (focus) tab.focus();
   if (tab.id !== 'tab-templates' && templateDetails.open) templateDetails.close();
   if (tab.id === 'tab-templates') refreshPlugins();
-  if (tab.id === 'tab-games') refreshGames();
+  if (tab.id === 'tab-games' || tab.id === 'tab-workbench') refreshGames();
+  if (tab.id === 'tab-workbench' && htmlEdit) htmlCodeView?.refresh();
   if (tab.id === 'tab-settings') loadSettings();
 }
 
@@ -887,7 +1078,7 @@ function versionLabel(origin) {
 
 function revisionBase(task) {
   return task?.revisionBase
-    ? task.turns.find((turn) => turn.result?.ok && turn.result.filename === task.revisionBase)
+    ? task.turns.find((turn) => turn.result?.ok && !turn.result.deleted && turn.result.filename === task.revisionBase)
     : undefined;
 }
 
@@ -941,7 +1132,8 @@ function showTaskComposer() {
   byId('first-task').hidden = Boolean(activeTask);
   prompt.value = activeTask?.draft ?? '';
   const templateId = activeTask?.templateId;
-  const selected = revisionBase(activeTask)?.templateId || templateId;
+  const base = revisionBase(activeTask);
+  const selected = base?.result.htmlEdited ? 'blank' : base?.templateId || templateId;
   template.value = templates.some((item) => item.id === selected) ? selected : 'blank';
   showRevision();
   updateTemplateGuide();
@@ -1008,12 +1200,20 @@ function renderTurn(turn, task, version) {
     issues.hidden = !issues.childElementCount;
     return node;
   }
-  summary.textContent = turn.tuned ? '调参版本已保存到游戏库。'
+  summary.textContent = turn.htmlAction === 'import' ? 'HTML 已导入任务。'
+    : turn.htmlAction === 'overwrite' ? 'HTML 已覆盖保存。'
+    : turn.htmlAction === 'edit' ? 'HTML 已保存为新版本。'
+    : turn.tuned ? '调参版本已保存到游戏库。'
     : result.modelMode === 'mock' ? '本地示例已生成。' : '游戏已生成。';
   const card = node.querySelector('.chat-result');
   card.hidden = false;
   bindGameName(card, result.filename, result.title);
   const origin = gameOrigin(task, turn, version);
+  if (result.deleted) {
+    card.querySelector('.chat-result-meta').textContent = versionLabel(origin) + ' · 游戏文件已移入回收站';
+    card.querySelector('.chat-result-actions').hidden = true;
+    return node;
+  }
   const hasSolution = result.solution.length > 0;
   card.querySelector('.chat-result-meta').textContent = versionLabel(origin) + ' · ' + origin.templateName +
     (hasSolution ? ' · 通关路线 ' + result.solution.length + ' 步' : ' · HTML 游戏');
@@ -1028,6 +1228,11 @@ function renderTurn(turn, task, version) {
   const library = card.querySelector('.chat-library');
   const save = card.querySelector('.chat-save');
   const status = card.querySelector('.chat-action-status');
+  const edit = card.querySelector('.chat-edit-html');
+  edit.addEventListener('click', () => runResultAction(edit, status, () => editHtmlDocument(
+    () => window.forge.readHtml(result.filename),
+    { task, baseFilename: result.filename, baseVersion: origin.version }, card.querySelector('h3').textContent
+  )));
   card.querySelector('.chat-revise').addEventListener('click', () => {
     task.revisionBase = result.filename;
     showTaskComposer();
@@ -1073,6 +1278,239 @@ async function runResultAction(control, status, action, success = '') {
     control.disabled = false;
   }
 }
+
+const htmlEditor = byId('html-editor-form');
+const htmlEditorName = byId('html-editor-name');
+const htmlEditorSource = byId('html-editor-source');
+const saveHtmlEdit = byId('save-html-edit');
+const overwriteHtmlEdit = byId('overwrite-html-edit');
+const cancelHtmlEdit = byId('cancel-html-edit');
+const discardHtmlDialog = byId('discard-html-dialog');
+const openWorkbenchHtml = byId('open-workbench-html');
+const htmlEditorTask = byId('html-editor-task');
+let htmlEdit;
+let htmlCodeView;
+let openingHtml = false;
+
+function renderWorkbenchFiles(games) {
+  workbenchFiles.replaceChildren(...games.map((game) => {
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.filename = game.filename;
+    button.textContent = gameNames[game.filename] ?? game.title;
+    button.title = game.filename;
+    button.addEventListener('click', () => runLibraryAction(() => editLibraryHtml(game), 'workbench-files-status'));
+    item.append(button);
+    return item;
+  }));
+  byId('workbench-files-empty').hidden = Boolean(games.length);
+  markWorkbenchFile();
+}
+
+function markWorkbenchFile() {
+  for (const button of workbenchFiles.querySelectorAll('button')) {
+    if (htmlEdit?.baseFilename === button.dataset.filename) button.setAttribute('aria-current', 'true');
+    else button.removeAttribute('aria-current');
+  }
+}
+
+function editLibraryHtml({ filename, title, origin }) {
+  return editHtmlDocument(
+    () => window.forge.readHtml({ filename, library: true }),
+    { library: true, task: origin && tasks.items.find((task) => task.id === origin.taskId),
+      baseFilename: filename, baseVersion: origin?.version },
+    gameNames[filename] ?? title
+  );
+}
+
+function htmlSource() {
+  return htmlCodeView?.getValue() ?? htmlEditorSource.value;
+}
+
+function htmlIsDirty() {
+  return htmlEdit && (htmlEditorName.value !== htmlEdit.title || (htmlCodeView
+    ? !htmlCodeView.isClean(htmlEdit.generation)
+    : htmlEditorSource.value !== htmlEdit.source));
+}
+
+function showHtmlDirty() {
+  byId('html-editor-dirty').hidden = !htmlIsDirty();
+}
+
+function confirmDiscardHtml() {
+  if (!htmlIsDirty()) return true;
+  discardHtmlDialog.returnValue = '';
+  discardHtmlDialog.showModal();
+  return new Promise((resolve) => discardHtmlDialog.addEventListener('close', () => {
+    resolve(discardHtmlDialog.returnValue === 'discard');
+  }, { once: true }));
+}
+
+function setHtmlDocument(context, title, source) {
+  htmlEdit = { ...context, title, source, generation: htmlCodeView?.changeGeneration(true) };
+  const { baseFilename, library, task, fileLabel } = context;
+  htmlEditorName.value = title;
+  const file = byId('html-editor-file');
+  file.textContent = baseFilename ?? fileLabel ?? '本地 HTML';
+  file.title = file.textContent;
+  saveHtmlEdit.textContent = library ? (baseFilename ? '新建保存' : '保存到游戏库')
+    : baseFilename ? '保存为新版本' : '保存到任务';
+  overwriteHtmlEdit.hidden = !library || !baseFilename;
+  htmlEditorTask.hidden = !task;
+  showHtmlDirty();
+  markWorkbenchFile();
+}
+
+function focusHtmlEditor() {
+  if (htmlCodeView) htmlCodeView.focus();
+  else htmlEditorSource.focus();
+}
+
+async function editHtmlDocument(load, context, title) {
+  if (openingHtml || saveHtmlEdit.disabled || discardHtmlDialog.open) {
+    return { ok: false, message: '工作台正在处理文件，请稍后重试。' };
+  }
+  if (context.baseFilename && context.baseFilename === htmlEdit?.baseFilename && context.library === htmlEdit.library) {
+    activate(byId('tab-workbench'));
+    focusHtmlEditor();
+    return { ok: true };
+  }
+  openingHtml = true;
+  try {
+    const file = await load();
+    if (!file.ok || file.canceled) return file;
+    if (!await confirmDiscardHtml()) return { ok: true, canceled: true };
+    openHtmlEditor((title ?? file.title).slice(0, 100), file.source, { ...context, fileLabel: file.filename });
+    return file;
+  } finally {
+    openingHtml = false;
+  }
+}
+
+function openHtmlEditor(title, source, context) {
+  byId('workbench-empty').hidden = true;
+  htmlEditor.hidden = false;
+  feedback('html-editor-status', '');
+  activate(byId('tab-workbench'));
+  htmlEditorSource.value = source;
+  if (window.htmlCodeEditor) {
+    if (!htmlCodeView) {
+      htmlCodeView = window.htmlCodeEditor.create(htmlEditorSource, byId('html-editor-issues-summary'), byId('html-editor-issues'));
+      htmlCodeView.on('change', showHtmlDirty);
+    }
+    htmlCodeView.setValue(source);
+    htmlCodeView.clearHistory();
+    htmlCodeView.setCursor(0, 0);
+    htmlCodeView.refresh();
+    htmlCodeView.performLint();
+  } else {
+    htmlEditorSource.setSelectionRange(0, 0);
+  }
+  setHtmlDocument(context, title, source);
+  focusHtmlEditor();
+}
+
+const openChatHtml = byId('open-chat-html');
+openChatHtml.addEventListener('click', async () => {
+  const task = activeTask;
+  openChatHtml.disabled = true;
+  try {
+    await runLibraryAction(() => editHtmlDocument(window.forge.openHtml, { task }), 'generation-notice');
+  } finally {
+    openChatHtml.disabled = false;
+  }
+});
+openWorkbenchHtml.addEventListener('click', () => runLibraryAction(
+  () => editHtmlDocument(window.forge.openHtml, { library: true }), 'workbench-files-status'
+));
+htmlEditorName.addEventListener('input', showHtmlDirty);
+htmlEditorSource.addEventListener('input', showHtmlDirty);
+htmlEditorTask.addEventListener('click', () => {
+  const task = htmlEdit?.task;
+  if (!task || !tasks.items.includes(task)) return;
+  activate(byId('tab-generate'));
+  openTask(task);
+  saveTasks();
+});
+cancelHtmlEdit.addEventListener('click', async () => {
+  if (openingHtml || discardHtmlDialog.open || !await confirmDiscardHtml()) return;
+  htmlEdit = undefined;
+  htmlEditor.hidden = true;
+  byId('workbench-empty').hidden = false;
+  markWorkbenchFile();
+  openWorkbenchHtml.focus();
+});
+htmlEditor.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!htmlEdit || openingHtml || discardHtmlDialog.open || saveHtmlEdit.disabled) return;
+  const title = htmlEditorName.value.trim();
+  const source = htmlSource();
+  if (!title || !source.trim()) {
+    feedback('html-editor-status', '请输入游戏名称和 HTML 源码。', true);
+    return;
+  }
+  const { task: originatingTask, baseFilename, baseVersion, library } = htmlEdit;
+  const existingTask = tasks.items.includes(originatingTask) ? originatingTask : undefined;
+  if (!library && baseFilename && !existingTask) {
+    feedback('html-editor-status', '来源任务已删除。请从游戏库打开文件。', true);
+    return;
+  }
+  const mode = library ? event.submitter === overwriteHtmlEdit ? 'overwrite' : 'copy' : 'task';
+  const task = existingTask ?? (library ? null : newTask(title, 'blank'));
+  const origin = task && {
+    taskId: task.id, taskName: taskTitle(task), baseVersion,
+    version: Math.max(task.turns.filter((turn) => turn.result?.ok).length, baseVersion ?? 0) + 1
+  };
+  saveHtmlEdit.disabled = true;
+  overwriteHtmlEdit.disabled = true;
+  cancelHtmlEdit.disabled = true;
+  htmlEditorName.readOnly = true;
+  htmlEditorSource.readOnly = true;
+  htmlCodeView?.setOption('readOnly', true);
+  feedback('html-editor-status', '');
+  try {
+    const result = await window.forge.saveHtmlEdit({ source, title, baseFilename, origin, mode });
+    if (!result.ok) {
+      feedback('html-editor-status', result.message, true);
+      return;
+    }
+    if (task) {
+      if (mode === 'overwrite') {
+        for (const turn of task.turns) {
+          if (turn.result?.filename !== baseFilename) continue;
+          Object.assign(turn.result, result, { origin: result.origin ?? turn.result.origin });
+          turn.htmlAction = 'overwrite';
+        }
+      } else {
+        task.turns.push({
+          prompt: baseFilename ? '编辑 V' + baseVersion + ' 的 HTML' : '打开 ' + title,
+          templateId: result.origin.templateId, templateName: result.origin.templateName,
+          htmlAction: baseFilename ? 'edit' : 'import', result
+        });
+        if (!existingTask) tasks.items.unshift(task);
+      }
+    }
+    setHtmlDocument({ task, library, baseFilename: result.filename,
+      baseVersion: result.origin?.version ?? baseVersion }, title, source);
+    const named = !library || storeGameName(result.filename, title, 'html-editor-status');
+    const saved = !task || saveTasks(undefined, undefined, 'html-editor-status');
+    if (task === activeTask) renderConversation();
+    if (task && !existingTask) renderTaskList();
+    if (library) await refreshGames();
+    if (named && saved) feedback('html-editor-status', mode === 'overwrite' ? '游戏已覆盖保存。'
+      : library ? '新游戏已保存到游戏库。' : 'HTML 已保存到任务。');
+  } catch {
+    feedback('html-editor-status', '无法保存 HTML，请重试。', true);
+  } finally {
+    saveHtmlEdit.disabled = false;
+    overwriteHtmlEdit.disabled = false;
+    cancelHtmlEdit.disabled = false;
+    htmlEditorName.readOnly = false;
+    htmlEditorSource.readOnly = false;
+    htmlCodeView?.setOption('readOnly', false);
+  }
+});
 
 const taskNameDialog = byId('task-name-dialog');
 const taskNameInput = byId('task-name');
@@ -1191,9 +1629,9 @@ form.addEventListener('submit', async (event) => {
   if (button.disabled || !description) return;
   const task = activeTask;
   const base = revisionBase(task);
-  const templateId = base?.templateId || template.value || 'blank';
+  const templateId = base?.result.htmlEdited ? 'blank' : base?.templateId || template.value || 'blank';
   const completed = task.turns.filter((turn) => turn.result?.ok);
-  const context = base ? [] : completed.filter((turn) => !turn.tuned && turn.templateId === templateId)
+  const context = base ? [] : completed.filter((turn) => !turn.tuned && !turn.htmlAction && turn.templateId === templateId)
     .slice(-4).map((turn) => turn.prompt);
   const turn = {
     prompt: description,
@@ -1272,6 +1710,6 @@ window.forge.onTunedGame((result) => {
     saveTasks();
     if (task === activeTask) renderConversation();
   }
-  if (!byId('page-games').hidden) refreshGames();
+  if (!byId('page-games').hidden || !byId('page-workbench').hidden) refreshGames();
 });
 loadTemplates();
