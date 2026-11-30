@@ -15,6 +15,25 @@
       "type": "string",
       "minLength": 40,
       "maxLength": 120000
+    },
+    "tuning": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "label", "min", "max", "step", "default", "apply"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,39}$" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 40 },
+          "unit": { "type": "string", "maxLength": 12 },
+          "min": { "type": "number", "minimum": -1000000000, "maximum": 1000000000 },
+          "max": { "type": "number", "minimum": -1000000000, "maximum": 1000000000 },
+          "step": { "type": "number", "minimum": 0.000001, "maximum": 2000000000 },
+          "default": { "type": "number", "minimum": -1000000000, "maximum": 1000000000 },
+          "apply": { "enum": ["live", "nextRound"] }
+        }
+      }
     }
   }
 }

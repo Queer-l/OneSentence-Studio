@@ -14,6 +14,15 @@
     <h1 id="preview-title">试玩预览</h1>
     <button id="reload-preview" class="button secondary" type="button">重新加载</button>
   </header>
+  <aside id="preview-tuning" class="preview-tuning" aria-labelledby="preview-tuning-title" hidden>
+    <h2 id="preview-tuning-title">边玩边调</h2>
+    <div id="preview-parameters"></div>
+    <div class="tuning-actions">
+      <button id="save-tuning" class="button primary" type="button">保存为新版本</button>
+      <button id="reset-tuning" class="button secondary" type="button">恢复默认</button>
+    </div>
+    <p id="tuning-status" class="hint feedback" role="status"></p>
+  </aside>
   <section class="preview-diagnostics" aria-labelledby="diagnostics-title">
     <h2 id="diagnostics-title">试玩检查</h2>
     <p id="preview-status" class="hint" role="status">正在加载…</p>

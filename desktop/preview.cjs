@@ -3,10 +3,12 @@ const { randomUUID } = require('node:crypto');
 const { realpath, stat } = require('node:fs/promises');
 const { basename, dirname, isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { pathToFileURL } = require('node:url');
+const { tuningValues } = require('./tuning.cjs');
 
 const scheme = 'gameforge-preview';
 const toolbarHeight = 60;
 const diagnosticsHeight = 150;
+const tuningWidth = 300;
 protocol.registerSchemesAsPrivileged([
   { scheme, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }
 ]);
@@ -35,6 +37,9 @@ function createPreview() {
   isolated.protocol.handle(scheme, async (request) => {
     const preview = current;
     if (!preview || !request.url.startsWith(preview.origin)) return new Response(null, { status: 404 });
+    if (preview.html && request.url === preview.url) {
+      return new Response(preview.html(), { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+    }
     const pathname = new URL(request.url).pathname;
     try {
       const parts = decodeURIComponent(pathname).slice(1).split('/');
@@ -52,7 +57,7 @@ function createPreview() {
     }
   });
 
-  return async (parent, source, title, theme) => {
+  return async (parent, source, title, theme, tuning) => {
     const root = await realpath(dirname(source));
     current?.window.destroy();
     const window = new BrowserWindow({
@@ -66,7 +71,9 @@ function createPreview() {
     const contents = view.webContents;
     const origin = scheme + '://' + randomUUID() + '/';
     const url = origin + encodeURIComponent(basename(source));
-    const state = { title, theme, loading: true, issues: [] };
+    const parameters = tuning?.parameters ?? [];
+    let values = Object.fromEntries(parameters.map((parameter) => [parameter.id, parameter.default]));
+    const state = { title, theme, loading: true, issues: [], parameters };
     let shellReady = false;
     let load = 0;
 
@@ -81,6 +88,12 @@ function createPreview() {
       publish();
     }
 
+    async function applyTuning() {
+      const payload = JSON.stringify({ type: 'gameforge:settings', values });
+      await contents.executeJavaScript(
+        'document.querySelector("iframe")?.contentWindow?.postMessage(' + payload + ', "*")');
+    }
+
     async function reload() {
       const request = ++load;
       state.issues = [];
@@ -88,6 +101,7 @@ function createPreview() {
       publish();
       try {
         await contents.loadURL(url);
+        if (parameters.length && request === load) await applyTuning();
       } catch {
         if (request === load && !contents.isDestroyed()) report('页面', '无法加载游戏 HTML。');
       } finally {
@@ -100,10 +114,13 @@ function createPreview() {
 
     function layout() {
       const [width, height] = window.getContentSize();
-      view.setBounds({ x: 0, y: toolbarHeight, width, height: Math.max(0, height - toolbarHeight - diagnosticsHeight) });
+      view.setBounds({
+        x: 0, y: toolbarHeight, width: width - (parameters.length ? tuningWidth : 0),
+        height: Math.max(0, height - toolbarHeight - diagnosticsHeight)
+      });
     }
 
-    const preview = { window, root, origin, report };
+    const preview = { window, root, origin, report, url, html: tuning && (() => tuning.htmlFor(values)) };
     current = preview;
     window.setTitle(title + ' · 试玩预览');
     window.contentView.addChildView(view);
@@ -116,6 +133,24 @@ function createPreview() {
     window.webContents.on('will-navigate', (event) => event.preventDefault());
     window.webContents.ipc.on('preview:reload', (event) => {
       if (event.senderFrame === window.webContents.mainFrame) reload();
+    });
+    window.webContents.ipc.handle('preview:tune', async (event, input) => {
+      if (event.senderFrame !== window.webContents.mainFrame || !parameters.length) return false;
+      const next = tuningValues(parameters, input);
+      if (!next) return false;
+      values = next;
+      if (state.loading) return true;
+      try {
+        await applyTuning();
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    window.webContents.ipc.handle('preview:save-tuning', async (event, input) => {
+      if (event.senderFrame !== window.webContents.mainFrame || !parameters.length) return null;
+      const next = tuningValues(parameters, input);
+      return next ? tuning.saveVersion(next) : null;
     });
 
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));

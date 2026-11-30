@@ -2,12 +2,13 @@ const { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } = require('ele
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { constants, existsSync } = require('node:fs');
-const { mkdir, mkdtemp, rm, copyFile, realpath, stat } = require('node:fs/promises');
+const { mkdir, mkdtemp, rm, copyFile, readFile, realpath, stat, writeFile } = require('node:fs/promises');
 const { basename, join, resolve, relative, isAbsolute } = require('node:path');
 const os = require('node:os');
 const { createConfigStore, modelProfiles, activeProfileId, settings, profileFromInput, replaceFile } = require('./config.cjs');
 const { createGameLibrary, createGameVersions } = require('./games.cjs');
 const { createPreview } = require('./preview.cjs');
+const { readTuning, tunedHtml } = require('./tuning.cjs');
 
 const bundledRuntime = app.isPackaged ? join(process.resourcesPath, 'gameforge') : null;
 const installed = Boolean(bundledRuntime && existsSync(join(bundledRuntime, 'gameforge.jar')));
@@ -24,6 +25,7 @@ let showPreview;
 let temporaryRoot;
 let resultFilename;
 let generating = false;
+let savingTuning = false;
 let changingModel = false;
 let packagingTemplate = false;
 
@@ -66,7 +68,7 @@ function runEngine(request, out, apiKey) {
     const timer = setTimeout(() => {
       child.kill();
       settle(failure('ENGINE_TIMEOUT', '生成超时，请重试。'));
-    }, 70_000);
+    }, request.action === 'generate' ? 105_000 : 70_000);
     child.stdout.on('data', (chunk) => {
       length += chunk.length;
       if (length > 256_000) {
@@ -364,7 +366,7 @@ register('forge:test-model', async (id) => {
 });
 
 register('forge:generate', async (input) => {
-  if (generating || changingModel) return failure('BUSY', '请等待当前操作完成后再生成。');
+  if (generating || savingTuning || changingModel) return failure('BUSY', '请等待当前操作完成后再生成。');
   if (typeof input?.prompt !== 'string' || input.prompt.length > 500 ||
       (input.templateId != null && typeof input.templateId !== 'string')) {
     return failure('INVALID_PROMPT', '请输入 1 至 500 字的游戏描述。');
@@ -419,7 +421,8 @@ register('forge:generate', async (input) => {
     }
     const { title, templateId, solution, modelMode } = result;
     const provenance = origin ? {
-      taskId: origin.taskId, taskName: origin.taskName, templateName: origin.templateName, templateId, version: origin.version,
+      taskId: origin.taskId, taskName: origin.taskName, templateName: origin.templateName, templateId,
+      version: await gameVersions.nextVersion(origin.taskId, origin.version),
       ...(revision && { baseVersion: origin.baseVersion, baseFilename: revision.filename })
     } : undefined;
     resultFilename = basename(await generatedGames.publish(output, title, provenance && gameVersions,
@@ -439,8 +442,55 @@ async function findGeneratedGame(filename) {
 
 async function openPreview(source, title, theme) {
   const displayName = typeof title === 'string' && title.trim() ? title.trim().slice(0, 160) : basename(source);
-  await showPreview(window, source, displayName, theme === 'dark' ? 'dark' : 'light');
+  const filename = basename(source);
+  const html = (await stat(source)).size <= 16 * 1024 * 1024 ? await readFile(source, 'utf8') : '';
+  const parameters = readTuning(html);
+  const tuning = parameters.length ? {
+    parameters,
+    htmlFor: (values) => tunedHtml(html, parameters, values),
+    saveVersion: (values) => saveTunedGame(filename, displayName, html, parameters, values)
+  } : null;
+  await showPreview(window, source, displayName, theme === 'dark' ? 'dark' : 'light', tuning);
   return { ok: true };
+}
+
+async function saveTunedGame(baseFilename, title, html, parameters, values) {
+  if (generating || savingTuning) return failure('BUSY', '当前有游戏正在处理，请稍后保存。');
+  savingTuning = true;
+  let directory;
+  try {
+    const base = await gameVersions.origin(baseFilename);
+    const origin = base ? {
+      ...base, baseFilename, baseVersion: base.version,
+      version: await gameVersions.nextVersion(base.taskId, base.version + 1)
+    } : undefined;
+    await gameLibrary.prepare();
+    directory = await mkdtemp(join(gameLibrary.directory, '.tuning-'));
+    const output = join(directory, 'game.html');
+    await writeFile(output, tunedHtml(html, parameters, values), 'utf8');
+
+    let levelFile;
+    if (origin) {
+      const source = await findGeneratedGame(baseFilename);
+      const level = source && await gameVersions.revision(baseFilename, source, title);
+      if (level?.html) {
+        level.tuning = parameters.map((parameter) => ({ ...parameter, default: values[parameter.id] }));
+        levelFile = join(directory, 'game.level.json');
+        await writeFile(levelFile, JSON.stringify(level), 'utf8');
+      }
+    }
+    const name = title + ' · 调参版';
+    const filename = basename(await gameLibrary.publish(output, name, origin && gameVersions, origin, levelFile));
+    const result = { ok: true, title: name, filename, origin, solution: [], savedToLibrary: true };
+    if (!window.isDestroyed()) window.webContents.send('forge:tuned-game', result);
+    return result;
+  } catch (error) {
+    console.error(error.message);
+    return failure('SAVE_TUNING_FAILED', '无法保存调参版本，请重试。');
+  } finally {
+    if (directory) await rm(directory, { recursive: true, force: true }).catch(console.error);
+    savingTuning = false;
+  }
 }
 
 register('forge:preview', async (input) => {

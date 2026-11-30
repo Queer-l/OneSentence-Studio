@@ -73,13 +73,16 @@ public final class GameForge {
         if (reviseAttachedHtml) entry = registry.entries().get(BlankTemplate.ID);
         var descriptor = custom == null ? entry.template().descriptor() : custom.base().descriptor();
         if (reviseAttachedHtml) descriptor = entry.template().descriptor();
+        var guide = online ? entry.template().generationGuide() : null;
         String defaults = custom == null ? "" : custom.definition().defaults();
-        List<Issue> issues = List.of();
+        boolean tunable = descriptor.id().equals(BlankTemplate.ID)
+                && (custom == null || custom.definition().html() == null || reviseAttachedHtml);
+        GenerationModel.Repair repair = null;
         for (int attempt = 0; attempt < 2; attempt++) {
-            JsonNode level = model.generate(prompt.strip(), descriptor, defaults, context, previousLevel, issues);
+            JsonNode level = model.generate(prompt.strip(), descriptor, guide, defaults, context, previousLevel, repair, tunable);
             var messages = entry.schema().validate(level);
             if (!messages.isEmpty()) {
-                issues = messages.stream()
+                var issues = messages.stream()
                         .sorted(Comparator.comparing(ValidationMessage::getMessage))
                         .limit(8)
                         .map(message -> new Issue(message.getInstanceLocation().toString(), message.getMessage()))
@@ -87,6 +90,7 @@ public final class GameForge {
                 if (attempt == 1) {
                     throw new GenerationException("LEVEL_SCHEMA_INVALID", "关卡数据不符合模板结构。", issues);
                 }
+                repair = new GenerationModel.Repair(level, issues);
                 continue;
             }
             ValidationResult result;
@@ -98,12 +102,12 @@ public final class GameForge {
             if (result.valid()) {
                 return export(entry, templateId, level, result, keepLevel, directory);
             }
-            issues = result.issues();
+            repair = new GenerationModel.Repair(level, result.issues());
         }
         if (descriptor.id().equals(BlankTemplate.ID)) {
-            throw new GenerationException("INVALID_GAME_HTML", "模型未生成完整的 HTML 游戏。", issues);
+            throw new GenerationException("INVALID_GAME_HTML", "模型未生成可离线使用的 HTML 游戏。", repair.issues());
         }
-        throw new GenerationException("LEVEL_UNSOLVABLE", "关卡无法通过模板的玩法校验。", issues);
+        throw new GenerationException("LEVEL_UNSOLVABLE", "关卡无法通过模板的玩法校验。", repair.issues());
     }
 
     private static GeneratedGame export(TemplateRegistry.Entry entry, String templateId, JsonNode level,

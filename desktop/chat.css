@@ -111,13 +111,17 @@ body:has(.chat-workspace:not([hidden])) {
 .composer-template label { margin: 0; color: var(--subtle); white-space: nowrap; font-size: .76rem; }
 .composer-template select { width: auto; max-width: min(36vw, 265px); padding: 5px 7px; font-size: .78rem; }
 .chat-count { margin-left: auto; color: var(--subtle); white-space: nowrap; font-size: .73rem; }
-#generate.chat-send {
-  min-width: 34px; height: 34px; display: grid; place-items: center; flex: none;
+.chat-send {
+  width: 34px; height: 34px; padding: 0; display: grid; place-items: center; flex: none;
   color: var(--on-accent); background: var(--accent); border: 0; border-radius: 50%;
-  font: inherit; font-size: 1.23rem; font-weight: 700; cursor: pointer;
+  cursor: pointer;
 }
-#generate.chat-send:hover:not(:disabled) { background: var(--accent-hover); }
-#generate.chat-send:disabled { opacity: .42; cursor: default; }
+.chat-send span {
+  width: 16px; height: 16px; background: currentColor;
+  clip-path: polygon(50% 0, 94% 44%, 82% 56%, 56% 30%, 56% 100%, 44% 100%, 44% 30%, 18% 56%, 6% 44%);
+}
+.chat-send:hover:not(:disabled) { background: var(--accent-hover); }
+.chat-send:disabled { opacity: .42; cursor: default; }
 .chat-template-guide { margin: 0 4px 5px; }
 .chat-template-guide summary { color: var(--accent-text); padding: .36rem 0; }
 .chat-template-guide .generation-guide { margin: 2px 0 6px; max-height: 130px; overflow: auto; }

@@ -43,6 +43,7 @@ function createGameVersions(directory) {
     const html = await readFile(path, 'utf8');
     const sandbox = html.match(/<body><iframe title="[^"]*" sandbox="allow-scripts" srcdoc="([^"]*)"><\/iframe><\/body>/);
     const stored = await readJson(join(directory, filename, 'level.json'));
+    if (stored?.tuning?.length) return stored;
     if (sandbox) {
       const entities = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"' };
       const original = sandbox[1].replace(/&(?:amp|lt|gt|quot);/g, (entity) => entities[entity])
@@ -60,9 +61,29 @@ function createGameVersions(directory) {
     }
   }
 
+  async function nextVersion(taskId, minimum) {
+    let version = minimum;
+    let entries;
+    try {
+      entries = await readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      if (error.code === 'ENOENT') return version;
+      throw error;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !validFilename(entry.name)) continue;
+      const origin = await readJson(join(directory, entry.name, 'origin.json'));
+      if (origin?.taskId === taskId && Number.isSafeInteger(origin.version)) {
+        version = Math.max(version, origin.version + 1);
+      }
+    }
+    return version;
+  }
+
   return {
     record,
     revision,
+    nextVersion,
     origin: (filename) => validFilename(filename) ? readJson(join(directory, filename, 'origin.json')) : null,
     remove: (filename) => rm(join(directory, filename), { recursive: true, force: true })
   };

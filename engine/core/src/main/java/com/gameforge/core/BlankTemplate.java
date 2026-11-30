@@ -5,8 +5,12 @@ import com.gameforge.spi.GameTemplate;
 import com.gameforge.spi.TemplateDescriptor;
 import com.gameforge.spi.TemplateResources;
 import com.gameforge.spi.ValidationResult;
+import com.gameforge.spi.ValidationResult.Issue;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Pattern;
 
 final class BlankTemplate implements GameTemplate {
@@ -14,6 +18,14 @@ final class BlankTemplate implements GameTemplate {
     private static final Pattern DOCUMENT = Pattern.compile(
             "\\A\\s*<!doctype\\s+html\\s*>\\s*<html(?:\\s[^>]*)?>[\\s\\S]*</html\\s*>\\s*\\z",
             Pattern.CASE_INSENSITIVE);
+    private static final String TAG_ATTRIBUTES = "((?:\"[^\"]*\"|'[^']*'|[^'\">])*+)";
+    private static final Pattern HTML_TOKEN = Pattern.compile(
+            "<!--[\\s\\S]*?(?:-->|\\z)"
+                    + "|<(script|style|textarea|title)(?=[\\s/>])" + TAG_ATTRIBUTES + ">[\\s\\S]*?(?:</\\1\\s*>|\\z)"
+                    + "|<([a-z][\\w:-]*)(?=[\\s/>])" + TAG_ATTRIBUTES + ">",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern ATTRIBUTE = Pattern.compile(
+            "([^\\s\"'<>/=]+)(?:\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>]+)))?");
     private final TemplateDescriptor descriptor = new TemplateDescriptor(
             ID, "空模板", "按描述自由生成 HTML 小游戏。", 1, 1,
             TemplateResources.json(BlankTemplate.class, "blank-schema.json"),
@@ -27,15 +39,54 @@ final class BlankTemplate implements GameTemplate {
 
     @Override
     public ValidationResult validate(JsonNode level) {
-        if (!DOCUMENT.matcher(level.path("html").asText()).matches()) {
+        String html = level.path("html").asText();
+        if (!DOCUMENT.matcher(html).matches()) {
             return ValidationResult.rejected("/html", "请生成完整的 HTML 文档，包括 <!doctype html> 和 <html> 标签。");
         }
+        var gameScripts = new StringBuilder();
+        var issues = offlineIssues(html, gameScripts);
+        GameTuning.validate(level.path("tuning"), gameScripts.toString()).ifPresent(issues::add);
+        if (!issues.isEmpty()) return new ValidationResult(false, issues, List.of());
         return new ValidationResult(true, List.of(), List.of());
+    }
+
+    private static List<Issue> offlineIssues(String html, StringBuilder gameScripts) {
+        var issues = new ArrayList<Issue>();
+        var tokens = HTML_TOKEN.matcher(html);
+        while (tokens.find()) {
+            String tag = tokens.group(1) == null ? tokens.group(3) : tokens.group(1);
+            if (!"script".equalsIgnoreCase(tag) && !"link".equalsIgnoreCase(tag)) continue;
+
+            var attributes = new HashMap<String, String>();
+            var matcher = ATTRIBUTE.matcher(tokens.group(1) == null ? tokens.group(4) : tokens.group(2));
+            while (matcher.find()) {
+                String value = matcher.group(2);
+                if (value == null) value = matcher.group(3);
+                if (value == null) value = matcher.group(4);
+                attributes.putIfAbsent(matcher.group(1).toLowerCase(Locale.ROOT), value == null ? "" : value);
+            }
+            if (tag.equalsIgnoreCase("script") && attributes.containsKey("src")) {
+                var issue = new Issue("/html", "发现 script src。请将游戏脚本内联到 HTML。");
+                if (!issues.contains(issue)) issues.add(issue);
+            } else if (tag.equalsIgnoreCase("script") && tokens.group(1) != null) {
+                String type = attributes.getOrDefault("type", "").strip().toLowerCase(Locale.ROOT);
+                if (type.isEmpty() || List.of("module", "text/javascript", "application/javascript",
+                        "text/ecmascript", "application/ecmascript").contains(type)) {
+                    gameScripts.append(html, tokens.end(2) + 1, tokens.end()).append('\n');
+                }
+            }
+            if (tag.equalsIgnoreCase("link") && attributes.containsKey("href")
+                    && List.of(attributes.getOrDefault("rel", "").toLowerCase(Locale.ROOT).split("\\s+")).contains("stylesheet")) {
+                var issue = new Issue("/html", "发现外部样式表。请将样式内联到 style 元素。");
+                if (!issues.contains(issue)) issues.add(issue);
+            }
+        }
+        return issues;
     }
 
     @Override
     public String render(JsonNode level) {
-        return sandbox(level.path("title").asText(), level.path("html").asText(), "");
+        return sandbox(level.path("title").asText(), level.path("html").asText(), GameTuning.bootstrap(level.path("tuning")));
     }
 
     static String sandbox(String title, String html, String headContent) {

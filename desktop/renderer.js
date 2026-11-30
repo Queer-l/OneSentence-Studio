@@ -1008,7 +1008,8 @@ function renderTurn(turn, task, version) {
     issues.hidden = !issues.childElementCount;
     return node;
   }
-  summary.textContent = result.modelMode === 'mock' ? '本地示例已生成。' : '游戏已生成。';
+  summary.textContent = turn.tuned ? '调参版本已保存到游戏库。'
+    : result.modelMode === 'mock' ? '本地示例已生成。' : '游戏已生成。';
   const card = node.querySelector('.chat-result');
   card.hidden = false;
   bindGameName(card, result.filename, result.title);
@@ -1192,7 +1193,7 @@ form.addEventListener('submit', async (event) => {
   const base = revisionBase(task);
   const templateId = base?.templateId || template.value || 'blank';
   const completed = task.turns.filter((turn) => turn.result?.ok);
-  const context = base ? [] : completed.filter((turn) => turn.templateId === templateId)
+  const context = base ? [] : completed.filter((turn) => !turn.tuned && turn.templateId === templateId)
     .slice(-4).map((turn) => turn.prompt);
   const turn = {
     prompt: description,
@@ -1260,4 +1261,17 @@ template.addEventListener('change', () => selectTaskTemplate(template.value));
 renderTaskList();
 showTaskComposer();
 renderConversation();
+window.forge.onTunedGame((result) => {
+  const origin = result.origin;
+  const task = origin && tasks.items.find((entry) => entry.id === origin.taskId);
+  if (task) {
+    task.turns.push({
+      prompt: '保存 V' + origin.baseVersion + ' 的调参结果',
+      templateId: origin.templateId, templateName: origin.templateName, tuned: true, result
+    });
+    saveTasks();
+    if (task === activeTask) renderConversation();
+  }
+  if (!byId('page-games').hidden) refreshGames();
+});
 loadTemplates();

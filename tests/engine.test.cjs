@@ -5,6 +5,7 @@ const { tmpdir } = require('node:os');
 const { createServer } = require('node:http');
 const { join, resolve } = require('node:path');
 const test = require('node:test');
+const { readTuning, tunedHtml, tuningValues } = require('../desktop/tuning.cjs');
 
 const runtime = resolve(process.env.GAMEFORGE_TEST_RUNTIME || join(__dirname, '../runtime'));
 const jar = join(runtime, 'gameforge.jar');
@@ -182,4 +183,63 @@ test('Responses 使用正确路径、请求格式和 SSE 或 JSON 响应', async
     assert.equal(body.text.format.type, 'json_object');
     assert.equal(body.input[0].content[0].type, 'input_text');
   }
+});
+
+test('自由生成把离线依赖问题和原稿交给模型修复', async (context) => {
+  const engine = fixture(context);
+  const draft = {
+    title: '跳跃测试',
+    html: '<!doctype html><html><head><link REL="stylesheet" HREF="/game.css"></head>' +
+      '<body><button>跳跃</button><script src=game.js></script></body></html>'
+  };
+  const repaired = {
+    title: draft.title,
+    html: '<!doctype html><html><head><style>button { color: purple }</style></head>' +
+      '<body><!-- <script src="sample.js"></script> --><button>跳跃</button>' +
+      '<script>const sample = \'<link rel="stylesheet" href="example.css">\'</script></body></html>'
+  };
+  repaired.tuning = [
+    { id: 'jumpHeight', label: '跳跃高度', min: 50, max: 150, step: 10, default: 80, unit: 'px', apply: 'live' }
+  ];
+  draft.tuning = [{ ...repaired.tuning[0], default: 85 }];
+  repaired.html = repaired.html.replace('</script></body>',
+    ';function height() { return window.gameForgeSettings.jumpHeight; }</script></body>');
+  const prompts = [];
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    prompts.push(JSON.parse(body.messages[1].content));
+    const result = prompts.length === 2 ? repaired : draft;
+    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(() => new Promise((resolve) => server.close(resolve)));
+  writeFileSync(engine.config, JSON.stringify({
+    modelMode: 'online', modelFormat: 'openai', modelName: 'test-model',
+    modelBaseUrl: 'http://127.0.0.1:' + server.address().port + '/v1'
+  }));
+  const request = { action: 'generate', prompt: '做一个跳跃游戏', keepLevel: true };
+  const result = await engine.runOnline(request);
+  assert.equal(result.ok, true, result.message);
+  assert.equal(prompts[0].invalidDraft, undefined);
+  assert.deepEqual(prompts[1].invalidDraft, draft);
+  assert.equal(prompts[1].validationIssues.length, 3);
+  assert.ok(prompts[1].validationIssues.some((issue) => issue.message.includes('script src')));
+  assert.ok(prompts[1].validationIssues.some((issue) => issue.message.includes('外部样式表')));
+  assert.ok(prompts[1].validationIssues.some((issue) => issue.path === '/tuning' && issue.message.includes('jumpHeight')));
+  assert.deepEqual(JSON.parse(readFileSync(engine.level, 'utf8')), repaired);
+  const exported = readFileSync(engine.html, 'utf8');
+  const parameters = readTuning(exported);
+  assert.deepEqual(parameters, repaired.tuning);
+  assert.equal(tuningValues(parameters, { jumpHeight: 95 }), null);
+  assert.equal(tuningValues(parameters, { jumpHeight: 160 }), null);
+  const values = tuningValues(parameters, { jumpHeight: 100 });
+  assert.equal(readTuning(tunedHtml(exported, parameters, values))[0].default, 100);
+  assert.equal(readTuning(exported)[0].default, 80);
+
+  const failure = await engine.runOnline(request);
+  assert.equal(failure.code, 'INVALID_GAME_HTML');
+  assert.equal(prompts.length, 4);
+  assert.deepEqual(JSON.parse(readFileSync(engine.level, 'utf8')), repaired);
 });

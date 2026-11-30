@@ -19,5 +19,6 @@ contextBridge.exposeInMainWorld('forge', {
   useModel: (id) => ipcRenderer.invoke('forge:use-model', id),
   generate: (request) => ipcRenderer.invoke('forge:generate', request),
   preview: (request) => ipcRenderer.invoke('forge:preview', request),
+  onTunedGame: (listener) => ipcRenderer.on('forge:tuned-game', (_event, game) => listener(game)),
   save: (filename) => ipcRenderer.invoke('forge:save', filename)
 });

@@ -18,3 +18,14 @@
 .preview-diagnostics h2 { margin: 0; font-size: .95rem; }
 #preview-issues { padding-left: 20px; margin: 7px 0 0; font-size: .81rem; color: var(--error-ink); overflow-wrap: anywhere; }
 #preview-issues li + li { margin-top: 4px; }
+.preview-tuning {
+  position: fixed; top: 60px; bottom: 150px; right: 0; width: 300px; overflow: auto;
+  background: var(--paper); border-left: 1px solid var(--line); padding: 16px;
+}
+.preview-tuning h2 { font-size: 1rem; margin-bottom: 14px; }
+.tuning-parameter { margin-bottom: 14px; }
+.tuning-parameter label { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.tuning-parameter output { flex: none; color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.tuning-parameter input { width: 100%; margin: 0; accent-color: var(--accent); }
+.tuning-parameter .hint { margin-top: 0; font-size: .74rem; }
+.tuning-actions { display: flex; flex-wrap: wrap; gap: 6px; }
