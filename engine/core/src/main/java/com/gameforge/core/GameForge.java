@@ -74,7 +74,7 @@ public final class GameForge {
 
         TemplateRegistry.Entry entry = registry.entries().get(templateId);
         if (entry == null) {
-            throw new GenerationException("TEMPLATE_NOT_FOUND", "这个模板尚未启用。请检查配置后重启应用。");
+            throw new GenerationException("TEMPLATE_NOT_FOUND", "这个模板尚未启用。请刷新模板列表并确认插件已启用。");
         }
         var custom = entry.template() instanceof CustomTemplate template ? template : null;
         if (previousLevel != null && !online) {

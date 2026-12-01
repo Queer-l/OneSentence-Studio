@@ -72,7 +72,9 @@ function runEngine(request, out, apiKey, timeoutMs = 70_000, reportStage, signal
       stdio: ['pipe', 'pipe', 'pipe']
     });
     const output = [];
-    const outputLimit = request.action === 'readTemplateCover' ? Math.ceil(maxCoverBytes / 3) * 4 + 1024 : 256_000;
+    const outputLimit = request.action === 'readTemplateCover'
+      ? Math.ceil(maxCoverBytes / 3) * 4 + 1024
+      : 1024 * 1024;
     let length = 0;
     let diagnostics = '';
     let stopped;
@@ -91,6 +93,8 @@ function runEngine(request, out, apiKey, timeoutMs = 70_000, reportStage, signal
       } else {
         child.kill();
       }
+      const force = setTimeout(() => child.kill('SIGKILL'), 2_000);
+      force.unref?.();
     }
     const cancel = () => stop(generationCancelled());
     signal?.addEventListener('abort', cancel, { once: true });
@@ -158,9 +162,8 @@ register('forge:list', () => runEngine({ action: 'listTemplates' }, temporaryRoo
 
 register('forge:games', async () => {
   const games = await gameLibrary.list();
-  return { ok: true, games: await Promise.all(games.map(async (game) => ({
-    ...game, origin: await gameVersions.origin(game.filename)
-  }))) };
+  const origins = await gameVersions.origins(games.map((game) => game.filename));
+  return { ok: true, games: games.map((game, index) => ({ ...game, origin: origins[index] })) };
 });
 
 register('forge:game-cover', async (filename) => {
@@ -481,6 +484,10 @@ register('forge:generate', async (input) => {
     return failure('INVALID_CONTEXT', '对话上下文格式无效。');
   }
   const { origin, revision, requestId } = input;
+  if (revision != null && (!origin || typeof revision.filename !== 'string' ||
+      (revision.title != null && typeof revision.title !== 'string'))) {
+    return failure('INVALID_ORIGIN', '与原版本关联的任务信息有误。');
+  }
   if (origin && (typeof origin.taskId !== 'string' || origin.taskId.length > 100 ||
       typeof origin.taskName !== 'string' || origin.taskName.length > 100 ||
       typeof origin.templateName !== 'string' || origin.templateName.length > 100 ||
@@ -742,14 +749,13 @@ register('forge:preview', async (input) => {
 });
 
 register('forge:save', async (filename = resultFilename) => {
-  if (!await findGeneratedGame(filename)) return failure('NO_GAME', '游戏文件不存在。');
+  const source = await findGeneratedGame(filename);
+  if (!source) return failure('NO_GAME', '游戏文件不存在。');
   const pick = await dialog.showSaveDialog(window, {
     defaultPath: filename,
     filters: [{ name: 'HTML 文档', extensions: ['html'] }]
   });
   if (pick.canceled) return { ok: true, canceled: true };
-  const source = await findGeneratedGame(filename);
-  if (!source) return failure('NO_GAME', '游戏文件不存在。');
   const target = /\.html?$/i.test(pick.filePath) ? pick.filePath : pick.filePath + '.html';
   if (resolve(target) !== source) await copyFile(source, target);
   return { ok: true };
@@ -806,8 +812,12 @@ app.whenReady().then(async () => {
     width: 1160, height: 800, minWidth: 760, minHeight: 660,
     icon: join(__dirname, 'app-icon.png'),
     backgroundColor: '#f5f4f8',
+    show: false,
     autoHideMenuBar: true,
     webPreferences: { preload: join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true }
+  });
+  window.once('ready-to-show', () => {
+    if (!window.isDestroyed()) window.show();
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event) => event.preventDefault());
