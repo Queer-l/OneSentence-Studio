@@ -6,6 +6,18 @@ const { replaceFile } = require('./config.cjs');
 const htmlFile = /\.html?$/i;
 const generatedSuffix = /--[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const maximumRevision = 2 * 1024 * 1024;
+const batchSize = 16;
+
+async function mapBatched(items, mapper) {
+  const results = new Array(items.length);
+  for (let start = 0; start < items.length; start += batchSize) {
+    const batch = items.slice(start, start + batchSize);
+    await Promise.all(batch.map(async (item, offset) => {
+      results[start + offset] = await mapper(item);
+    }));
+  }
+  return results;
+}
 const maxCoverBytes = 1024 * 1024;
 const sandboxFrame = /<body><iframe title="[^"]*" sandbox="allow-scripts" srcdoc="([^"]*)"><\/iframe><\/body>/;
 const htmlEntities = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"' };
@@ -125,9 +137,10 @@ function createGameVersions(directory) {
       if (error.code === 'ENOENT') return version;
       throw error;
     }
-    for (const entry of entries) {
-      if (!entry.isDirectory() || !validFilename(entry.name)) continue;
-      const origin = await readJson(join(directory, entry.name, 'origin.json'));
+    const candidates = entries.filter((entry) => entry.isDirectory() && validFilename(entry.name));
+    const origins = await mapBatched(candidates,
+      (entry) => readJson(join(directory, entry.name, 'origin.json')));
+    for (const origin of origins) {
       if (origin?.taskId === taskId && Number.isSafeInteger(origin.version)) {
         version = Math.max(version, origin.version + 1);
       }
@@ -135,13 +148,17 @@ function createGameVersions(directory) {
     return version;
   }
 
+  const originOf = (filename) =>
+    validFilename(filename) ? readJson(join(directory, filename, 'origin.json')) : null;
+
   return {
     record,
     replaceHtml,
     level,
     revision,
     nextVersion,
-    origin: (filename) => validFilename(filename) ? readJson(join(directory, filename, 'origin.json')) : null,
+    origin: originOf,
+    origins: (filenames) => mapBatched(filenames, originOf),
     remove: (filename) => rm(join(directory, filename), { recursive: true, force: true })
   };
 }
@@ -168,6 +185,7 @@ function createGameLibrary(directory) {
   }
 
   async function publish(source, title, versions, origin, levelFile, signal) {
+    await prepare();
     const name = String(title ?? '').replace(/[.<>:"/\\|?*\x00-\x1f]/g, ' ')
       .trim().split(/\s+/).join(' ').slice(0, 70).trimEnd() || '未命名游戏';
     const filename = name + '--' + randomUUID() + '.html';
@@ -191,13 +209,13 @@ function createGameLibrary(directory) {
   async function list() {
     await prepare();
     const entries = await readdir(directory, { withFileTypes: true });
-    const games = await Promise.all(entries.filter((entry) => entry.isFile() && htmlFile.test(entry.name))
-      .map(async ({ name: filename }) => {
+    const games = await mapBatched(entries.filter((entry) => entry.isFile() && htmlFile.test(entry.name)),
+      async ({ name: filename }) => {
         const info = await regularFile(join(directory, filename));
         if (!info) return null;
         const title = filename.replace(htmlFile, '').replace(generatedSuffix, '') || filename;
         return { filename, title, modifiedAt: info.mtimeMs, hasCover: Boolean(await regularFile(coverPath(filename))) };
-      }));
+      });
     return games.filter(Boolean)
       .sort((left, right) => right.modifiedAt - left.modifiedAt || left.filename.localeCompare(right.filename));
   }
@@ -235,6 +253,7 @@ function createGameLibrary(directory) {
     if (await find(filename)) return true;
     const source = await drafts.find(filename);
     if (!source) return Boolean(await find(filename));
+    await prepare();
     try {
       await rename(source, join(directory, filename));
       return true;
