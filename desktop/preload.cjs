@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('forge', {
   deleteModel: (id) => ipcRenderer.invoke('forge:delete-model', id),
   useModel: (id) => ipcRenderer.invoke('forge:use-model', id),
   generate: (request) => ipcRenderer.invoke('forge:generate', request),
+  cancelGeneration: (requestId) => ipcRenderer.invoke('forge:cancel-generation', requestId),
   onGenerationProgress: (listener) => {
     ipcRenderer.on('forge:generation-progress', (_event, progress) => listener(progress));
   },

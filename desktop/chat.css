@@ -7,7 +7,7 @@
   white-space: nowrap;
 }
 
-body:has(:is(.chat-workspace, .workbench):not([hidden])) {
+body:has(:is(.chat-workspace, .workbench, .list-page):not([hidden])) {
   display: flex;
   flex-direction: column;
   height: 100vh;
@@ -190,6 +190,7 @@ body:has(:is(.chat-workspace, .workbench):not([hidden])) {
 .chat-generation-steps { display: grid; gap: 4px; margin: 0; padding-inline-start: 1.5em; }
 .chat-generation-steps [aria-current="step"] { color: var(--accent); font-weight: 600; }
 .chat-generation-time { margin: 0; font-variant-numeric: tabular-nums; }
+.chat-reply .chat-model-progress { color: var(--accent-text); font-size: .82rem; }
 .revision-source {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 10px;
   padding: 7px 9px; margin: 0 0 6px; border-radius: 8px; background: var(--tint);

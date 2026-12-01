@@ -25,9 +25,10 @@ let window;
 let showPreview;
 let temporaryRoot;
 let resultFilename;
-let generating = false;
+let generating;
 const generationTimeoutMs = 10 * 60_000;
 const generationTimeoutMessage = '生成已达到 10 分钟时限，请重试。';
+const generationCancelled = () => failure('GENERATION_CANCELLED', '已取消生成。');
 let savingTuning = false;
 let changingGames = false;
 let changingModel = false;
@@ -59,8 +60,12 @@ function modelCredentials(config) {
   return profileCredentials(modelProfiles(config).find((item) => item.id === activeProfileId(config)));
 }
 
-function runEngine(request, out, apiKey, timeoutMs = 70_000, reportStage) {
+function runEngine(request, out, apiKey, timeoutMs = 70_000, reportStage, signal) {
   return new Promise((settle) => {
+    if (signal?.aborted) {
+      settle(generationCancelled());
+      return;
+    }
     const child = spawn(java, ['-jar', engineJar, '--home', home, '--out', out], {
       windowsHide: true,
       env: apiKey === undefined ? process.env : { ...process.env, GAMEFORGE_MODEL_API_KEY: apiKey },
@@ -70,31 +75,53 @@ function runEngine(request, out, apiKey, timeoutMs = 70_000, reportStage) {
     const outputLimit = request.action === 'readTemplateCover' ? Math.ceil(maxCoverBytes / 3) * 4 + 1024 : 256_000;
     let length = 0;
     let diagnostics = '';
+    let stopped;
+    function stop(result) {
+      if (stopped) return;
+      stopped = result;
+      if (process.platform === 'win32' && child.pid) {
+        const taskkill = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+        const terminate = spawn(taskkill, ['/pid', String(child.pid), '/t', '/f'], {
+          windowsHide: true, stdio: 'ignore'
+        });
+        terminate.on('error', () => child.kill());
+        terminate.on('exit', (code) => {
+          if (code !== 0) child.kill();
+        });
+      } else {
+        child.kill();
+      }
+    }
+    const cancel = () => stop(generationCancelled());
+    signal?.addEventListener('abort', cancel, { once: true });
     const timer = setTimeout(() => {
-      child.kill();
-      settle(failure('ENGINE_TIMEOUT', reportStage ? generationTimeoutMessage : '引擎操作超时，请重试。'));
+      stop(failure('ENGINE_TIMEOUT', reportStage ? generationTimeoutMessage : '引擎操作超时，请重试。'));
     }, timeoutMs);
     child.stdout.on('data', (chunk) => {
       length += chunk.length;
       if (length > outputLimit) {
-        child.kill();
-        settle(failure('ENGINE_PROTOCOL', '生成引擎返回的数据过多。'));
+        stop(failure('ENGINE_PROTOCOL', '生成引擎返回的数据过多。'));
       } else {
         output.push(chunk);
       }
     });
     const stderr = createInterface({ input: child.stderr, crlfDelay: Infinity });
     stderr.on('line', (line) => {
-      const stage = reportStage && /^GAMEFORGE_PROGRESS (OPTIMIZE|GENERATE|LOCAL|EXPORT)$/.exec(line);
+      const stage = !stopped && reportStage &&
+        /^GAMEFORGE_PROGRESS (OPTIMIZE|GENERATE|LOCAL|EXPORT|MODEL_REQUEST|MODEL_ACCEPTED|MODEL_OUTPUT)$/.exec(line);
       if (stage) reportStage(stage[1].toLowerCase());
       else if (diagnostics.length < 4_000) diagnostics += (line + '\n').slice(0, 4_000 - diagnostics.length);
     });
     child.on('error', () => {
-      clearTimeout(timer);
-      settle(failure('JAVA_UNAVAILABLE', '无法启动 Java。请安装 Java 21 或较新版本。'));
+      stopped ??= failure('JAVA_UNAVAILABLE', '无法启动 Java。请安装 Java 21 或较新版本。');
     });
     child.on('close', (code) => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+      if (stopped) {
+        settle(stopped);
+        return;
+      }
       if (code !== 0) {
         if (diagnostics) console.error(diagnostics);
         settle(failure('ENGINE_UNAVAILABLE', '无法启动生成引擎。请先构建 Java 模块。'));
@@ -359,6 +386,7 @@ function setActiveModel(config, profile) {
   if (profile) {
     config.modelFormat = profile.format;
     config.modelBaseUrl = profile.modelBaseUrl;
+    config.useExactModelUrl = profile.useExactModelUrl === true;
     config.modelName = profile.modelName;
   }
 }
@@ -429,8 +457,16 @@ register('forge:test-model', async (id) => {
   if (!profile) return modelNotFound();
   const credentials = profileCredentials(profile);
   if (!credentials.ok) return credentials;
-  const { format, modelBaseUrl, modelName } = profile;
-  return runEngine({ action: 'testModel', format, modelBaseUrl, modelName }, temporaryRoot, credentials.apiKey);
+  const { format, modelBaseUrl, useExactModelUrl, modelName } = profile;
+  return runEngine({ action: 'testModel', format, modelBaseUrl, useExactModelUrl, modelName }, temporaryRoot, credentials.apiKey);
+});
+
+register('forge:cancel-generation', (requestId) => {
+  if (typeof requestId !== 'string' || generating?.requestId !== requestId || generating.finished) {
+    return { ok: true, cancelled: false };
+  }
+  generating.controller.abort();
+  return { ok: true, cancelled: true };
 });
 
 register('forge:generate', async (input) => {
@@ -453,11 +489,13 @@ register('forge:generate', async (input) => {
         origin.baseVersion >= origin.version)))) {
     return failure('INVALID_ORIGIN', '任务来源信息有误。');
   }
-  generating = true;
+  const controller = new AbortController();
+  const { signal } = controller;
+  generating = { requestId, controller };
   const deadline = performance.now() + generationTimeoutMs;
   resultFilename = undefined;
   function reportStage(stage) {
-    if (typeof requestId === 'string' && requestId.length <= 100 && window && !window.isDestroyed()) {
+    if (!signal.aborted && typeof requestId === 'string' && requestId.length <= 100 && window && !window.isDestroyed()) {
       window.webContents.send('forge:generation-progress', { requestId, stage });
     }
   }
@@ -499,7 +537,7 @@ register('forge:generate', async (input) => {
     directory = await mkdtemp(join(generatedGames.directory, '.pending-'));
     const remaining = deadline - performance.now();
     if (remaining <= 0) return failure('ENGINE_TIMEOUT', generationTimeoutMessage);
-    const result = await runEngine(request, directory, credentials.apiKey, remaining, reportStage);
+    const result = await runEngine(request, directory, credentials.apiKey, remaining, reportStage, signal);
     if (!result.ok) return result;
 
     const root = await realpath(directory);
@@ -516,14 +554,20 @@ register('forge:generate', async (input) => {
       ...(revision && { baseVersion: origin.baseVersion, baseFilename: revision.filename })
     } : undefined;
     if (performance.now() >= deadline) return failure('ENGINE_TIMEOUT', generationTimeoutMessage);
-    resultFilename = basename(await generatedGames.publish(output, title, provenance && gameVersions,
-      provenance, join(root, 'game.level.json')));
+    signal.throwIfAborted();
+    const published = await generatedGames.publish(output, title, provenance && gameVersions,
+      provenance, join(root, 'game.level.json'), signal);
+    resultFilename = basename(published);
     return { ok: true, title, templateId, solution, modelMode, filename: resultFilename, origin: provenance, savedToLibrary: false };
+  } catch (error) {
+    if (signal.aborted) return generationCancelled();
+    throw error;
   } finally {
-    generating = false;
+    generating.finished = true;
     if (directory) {
       await rm(directory, { recursive: true, force: true }).catch(console.error);
     }
+    generating = undefined;
   }
 });
 

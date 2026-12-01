@@ -167,15 +167,21 @@ function createGameLibrary(directory) {
     await mkdir(directory, { recursive: true });
   }
 
-  async function publish(source, title, versions, origin, levelFile) {
+  async function publish(source, title, versions, origin, levelFile, signal) {
     const name = String(title ?? '').replace(/[.<>:"/\\|?*\x00-\x1f]/g, ' ')
       .trim().split(/\s+/).join(' ').slice(0, 70).trimEnd() || '未命名游戏';
     const filename = name + '--' + randomUUID() + '.html';
     const path = join(directory, filename);
+    signal?.throwIfAborted();
     if (versions) await versions.record(filename, origin, levelFile);
+    let published = false;
     try {
+      signal?.throwIfAborted();
       await rename(source, path);
+      published = true;
+      signal?.throwIfAborted();
     } catch (error) {
+      if (published) await rm(path, { force: true });
       if (versions) await versions.remove(filename);
       throw error;
     }

@@ -10,7 +10,7 @@ import java.util.List;
 @JsonIgnoreProperties({"modelProfiles", "activeModelProfileId"})
 public record EngineConfig(String modelMode, String modelBaseUrl, String modelName,
                            List<String> enabledPlugins, String modelFormat,
-                           List<CustomTemplateDefinition> customTemplates) {
+                           List<CustomTemplateDefinition> customTemplates, boolean useExactModelUrl) {
     public record CustomTemplateDefinition(String id, String name, String description, String baseId,
                                            String defaults, TemplateHtml html, byte[] cover) {}
 
@@ -32,7 +32,7 @@ public record EngineConfig(String modelMode, String modelBaseUrl, String modelNa
     public static EngineConfig load(Path home) {
         Path config = home.resolve("config.json");
         if (!Files.exists(config)) {
-            return new EngineConfig("mock", null, null, List.of(), "openai", List.of());
+            return new EngineConfig("mock", null, null, List.of(), "openai", List.of(), false);
         }
         try {
             return new ObjectMapper().readValue(config.toFile(), EngineConfig.class);

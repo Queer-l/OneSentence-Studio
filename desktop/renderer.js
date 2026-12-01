@@ -7,6 +7,7 @@ const freePromptHint = prompt.placeholder;
 const template = byId('template');
 const button = byId('generate');
 const modeIndicator = byId('mode');
+const cancelGenerationButton = byId('cancel-generation');
 const tasks = restoreTasks();
 let activeTask = tasks.items.find((task) => task.id === tasks.activeId) || tasks.items[0];
 let templates = [];
@@ -15,6 +16,12 @@ let busy = false;
 let generation;
 const generationStages = ['优化提示词', '生成游戏', '创建 HTML 文件'];
 const generationStageIndex = { optimize: 0, generate: 1, local: 1, export: 2 };
+const modelProgressLabels = {
+  model_request: '正在请求模型，等待响应…',
+  model_accepted: '模型服务已响应，等待输出…',
+  model_output: 'AI 正在生成…'
+};
+const modelOutputIdleMs = 10_000;
 let ready = false;
 let onlineModel = false;
 let templateRequest = 0;
@@ -35,6 +42,9 @@ function updateForm() {
     : base && !onlineModel ? '请在「我的」启用在线模型后发送。' : '';
   notice.hidden = !notice.textContent;
   button.setAttribute('aria-label', busy ? '正在生成' : '发送生成请求');
+  cancelGenerationButton.hidden = !generation;
+  cancelGenerationButton.disabled = Boolean(generation?.cancelling);
+  cancelGenerationButton.textContent = generation?.cancelling ? '正在取消…' : '取消生成';
 }
 
 function showGenerationProgress(panel, turn) {
@@ -48,7 +58,8 @@ function showGenerationProgress(panel, turn) {
     let state = '等待';
     if (index === 0 && status.local) state = '已跳过';
     else if (turn.result?.ok || index < status.stage) state = '已完成';
-    else if (index === status.stage) state = turn.result ? '已停止' : '进行中';
+    else if (index === status.stage) state = turn.result?.code === 'GENERATION_CANCELLED' ? '已取消'
+      : turn.result ? '已停止' : '进行中';
     step.textContent = label + ' · ' + state;
     if (state === '进行中') step.setAttribute('aria-current', 'step');
     return step;
@@ -61,6 +72,15 @@ function showGenerationTime(panel, turn) {
   const seconds = Math.floor(elapsed / 1000);
   const label = panel.querySelector('.chat-generation-time');
   label.textContent = (turn.result ? '总耗时 ' : '已用时 ') + Math.floor(seconds / 60) + ' 分 ' + (seconds % 60) + ' 秒';
+  const modelLabel = panel.querySelector('.chat-model-progress');
+  const current = turn.result || generation?.turn !== turn ? undefined : generation;
+  let modelText = current?.cancelling ? '正在取消生成…' : modelProgressLabels[current?.modelStatus];
+  if (!current?.cancelling && current?.modelStatus === 'model_output' &&
+      performance.now() - current.lastOutput >= modelOutputIdleMs) {
+    modelText = '等待模型继续输出…';
+  }
+  modelLabel.hidden = !modelText;
+  if (modelLabel.textContent !== (modelText ?? '')) modelLabel.textContent = modelText ?? '';
 }
 
 function updateTemplateGuide() {
@@ -71,11 +91,18 @@ function updateTemplateGuide() {
     return;
   }
   const guide = current.generationGuide;
-  byId('guide-gameplay').textContent = guide?.gameplay || current.description;
-  byId('guide-win-row').hidden = !guide?.winCondition;
-  byId('guide-win').textContent = guide?.winCondition || '';
+  const rules = current.templateRules;
+  const outcome = onlineModel ? rules?.outcome : guide?.winCondition;
+  byId('guide-gameplay').textContent = onlineModel ? current.defaults || rules?.gameplay || current.description
+    : guide?.gameplay || current.description;
+  byId('guide-win-row').hidden = !outcome;
+  byId('guide-win').textContent = outcome || '';
+  byId('guide-settlement-row').hidden = !onlineModel || !rules?.settlement;
+  byId('guide-settlement').textContent = rules?.settlement || '';
+  byId('guide-validation-row').hidden = onlineModel;
   byId('guide-validation').textContent = guide?.validation || '检查关卡数据格式，再执行该模板提供的校验。';
-  prompt.placeholder = guide?.promptHint || '填写游戏主题、场景和希望出现的细节。';
+  prompt.placeholder = onlineModel ? '描述主题、画风、操作、难度或要加入的玩法。'
+    : guide?.promptHint || '填写游戏主题、场景和希望出现的细节。';
 }
 
 async function loadTemplates() {
@@ -131,8 +158,8 @@ async function loadTemplates() {
   }
 }
 
-function feedback(id, message, isError = false) {
-  const status = byId(id);
+function feedback(target, message, isError = false) {
+  const status = typeof target === 'string' ? byId(target) : target;
   status.textContent = message;
   status.dataset.error = String(isError);
 }
@@ -698,7 +725,9 @@ async function switchModel(id) {
 
 function updateModelPlaceholder() {
   const anthropic = modelFormat.value === 'anthropic';
-  byId('model-url').placeholder = anthropic ? 'https://api.anthropic.com/v1/' : 'https://api.openai.com/v1/';
+  const base = anthropic ? 'https://api.anthropic.com/v1/' : 'https://api.openai.com/v1/';
+  const suffix = { openai: 'chat/completions', responses: 'responses', anthropic: 'messages' };
+  byId('model-url').placeholder = byId('model-exact-url').checked ? base + suffix[modelFormat.value] : base;
   byId('model-name').placeholder = anthropic ? '例如：供应商提供的 Claude 模型名称' : '例如：gpt-4.1-mini';
 }
 
@@ -709,6 +738,7 @@ function editModel(profile) {
     modelFormat.value = profile.format;
     byId('profile-name').value = profile.name;
     byId('model-url').value = profile.modelBaseUrl;
+    byId('model-exact-url').checked = profile.useExactModelUrl;
     byId('model-name').value = profile.modelName;
   }
   byId('model-title').textContent = profile ? '编辑模型配置' : '新增模型配置';
@@ -775,6 +805,7 @@ byId('cancel-model-edit').addEventListener('click', () => {
   byId('profile-name').focus();
 });
 modelFormat.addEventListener('change', updateModelPlaceholder);
+byId('model-exact-url').addEventListener('change', updateModelPlaceholder);
 profileForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!settingsReady || settingsBusy) return;
@@ -789,6 +820,7 @@ profileForm.addEventListener('submit', async (event) => {
       format: selectedFormat,
       name: byId('profile-name').value,
       modelBaseUrl: byId('model-url').value,
+      useExactModelUrl: byId('model-exact-url').checked,
       modelName: byId('model-name').value,
       apiKey: byId('model-key').value
     });
@@ -820,7 +852,8 @@ try {
 } catch {}
 
 function showGameName(card, name) {
-  card.querySelector('h2, h3').textContent = name;
+  card.querySelector('h2, h3, .game-row-name').textContent = name;
+  if (card.classList.contains('game-row')) return;
   card.querySelector('.game-card-play, .chat-play').setAttribute('aria-label', '试玩 ' + name);
   card.querySelector('.rename-game').setAttribute('aria-label', '重命名 ' + name);
   card.querySelector('.game-card-edit')?.setAttribute('aria-label', '编辑 HTML ' + name);
@@ -875,7 +908,9 @@ function storeGameName(filename, name, status) {
   return true;
 }
 
-const gamesGrid = byId('games-grid');
+const gamesList = byId('games-list');
+const gameDetails = byId('game-details');
+const gameDetailBody = byId('game-detail-body');
 const gamesEmpty = byId('games-empty');
 const refreshGamesButton = byId('refresh-games');
 const refreshWorkbenchButton = byId('refresh-workbench-files');
@@ -887,11 +922,59 @@ const gameDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeSty
 let gamesRequest = 0;
 let deletingGame;
 
+function showLibraryGameDate(time, modifiedAt) {
+  time.dateTime = new Date(modifiedAt).toISOString();
+  time.textContent = gameDate.format(modifiedAt);
+}
+
+function libraryGameOrigin(origin, sourceTask) {
+  return origin
+    ? '任务：' + (sourceTask ? taskTitle(sourceTask) : origin.taskName) +
+      ' · ' + origin.templateName + ' · ' + versionLabel(origin)
+    : '本地 HTML';
+}
+
+function openGameDetails(game) {
+  const detail = byId('game-detail').content.firstElementChild.cloneNode(true);
+  const sourceTask = game.origin && tasks.items.find((task) => task.id === game.origin.taskId);
+  bindGameName(detail, game.filename, game.title);
+  bindGameCover(detail, game);
+  showLibraryGameDate(detail.querySelector('time'), game.modifiedAt);
+  detail.querySelector('.game-detail-origin').textContent = libraryGameOrigin(game.origin, sourceTask);
+  detail.querySelector('.game-detail-file').textContent = game.filename;
+  const taskButton = detail.querySelector('.game-card-task');
+  const status = detail.querySelector('.feedback');
+  taskButton.hidden = !sourceTask;
+  taskButton.addEventListener('click', () => {
+    activate(byId('tab-generate'));
+    openTask(sourceTask);
+    saveTasks();
+    const result = Array.from(document.querySelectorAll('.chat-result[data-game-filename]'))
+      .find((entry) => entry.dataset.gameFilename === game.filename);
+    result?.scrollIntoView({ block: 'nearest' });
+    result?.querySelector('.chat-play').focus({ preventScroll: true });
+  });
+  detail.querySelector('.game-card-play').addEventListener('click', () => runLibraryAction(
+    () => window.forge.playGame(previewRequest(detail, game.filename)), status));
+  detail.querySelector('.game-card-chat').addEventListener('click', () => startGameConversation(game, sourceTask));
+  detail.querySelector('.game-card-edit').addEventListener('click', () => runLibraryAction(
+    () => editLibraryHtml(game), status));
+  detail.querySelector('.game-card-delete').addEventListener('click', () => {
+    deletingGame = game.filename;
+    byId('delete-game-description').textContent = '将「' + detail.querySelector('h2').textContent + '」移入系统回收站？';
+    feedback('delete-game-status', '');
+    deleteGameDialog.showModal();
+  });
+  gameDetailBody.replaceChildren(detail);
+  gameDetails.showModal();
+  gameDetails.scrollTop = 0;
+}
+
 async function refreshGames() {
   const request = ++gamesRequest;
   refreshGamesButton.disabled = true;
   refreshWorkbenchButton.disabled = true;
-  gamesGrid.setAttribute('aria-busy', 'true');
+  gamesList.setAttribute('aria-busy', 'true');
   workbenchFiles.setAttribute('aria-busy', 'true');
   feedback('games-status', '');
   feedback('workbench-files-status', '');
@@ -920,51 +1003,28 @@ async function refreshGames() {
       renderConversation();
     }
     const games = result.games.map((game) => ({ ...game, origin: game.origin ?? savedOrigins.get(game.filename) }));
-    const cards = games.map((game) => {
-      const card = byId('game-card').content.firstElementChild.cloneNode(true);
-      card.querySelector('.game-card-name').title = game.filename;
-      bindGameCover(card, game);
-      bindGameName(card, game.filename, game.title);
-      const date = card.querySelector('time');
-      date.dateTime = new Date(game.modifiedAt).toISOString();
-      date.textContent = gameDate.format(game.modifiedAt);
-      const { origin } = game;
-      const sourceTask = origin && tasks.items.find((task) => task.id === origin.taskId);
-      card.querySelector('.game-card-origin').textContent = origin
-        ? '任务：' + (sourceTask ? taskTitle(sourceTask) : origin.taskName) +
-          ' · ' + origin.templateName + ' · ' + versionLabel(origin)
-        : '本地 HTML';
-      const taskButton = card.querySelector('.game-card-task');
-      taskButton.hidden = !sourceTask;
-      taskButton.addEventListener('click', () => {
-        activate(byId('tab-generate'));
-        openTask(sourceTask);
-        saveTasks();
-        const resultCard = Array.from(document.querySelectorAll('.chat-result[data-game-filename]'))
-          .find((entry) => entry.dataset.gameFilename === game.filename);
-        resultCard?.scrollIntoView({ block: 'nearest' });
-        resultCard?.querySelector('.chat-play').focus({ preventScroll: true });
-      });
-      const play = card.querySelector('.game-card-play');
-      play.addEventListener('click', () => runLibraryAction(() => window.forge.playGame(previewRequest(card, game.filename))));
-      card.querySelector('.game-card-chat').addEventListener('click', () => startGameConversation(game, sourceTask));
-      card.querySelector('.game-card-edit').addEventListener('click', () => runLibraryAction(() => editLibraryHtml(game)));
-      card.querySelector('.game-card-delete').addEventListener('click', () => {
-        deletingGame = game.filename;
-        byId('delete-game-description').textContent = '将「' + card.querySelector('h2').textContent + '」移入系统回收站？';
-        feedback('delete-game-status', '');
-        deleteGameDialog.showModal();
-      });
-      return card;
+    const rows = games.map((game) => {
+      const item = byId('game-row').content.firstElementChild.cloneNode(true);
+      const row = item.firstElementChild;
+      row.dataset.gameFilename = game.filename;
+      showGameName(row, gameNames[game.filename] ?? game.title);
+      showLibraryGameDate(row.querySelector('time'), game.modifiedAt);
+      const sourceTask = game.origin && tasks.items.find((task) => task.id === game.origin.taskId);
+      row.querySelector('.game-row-origin').textContent = libraryGameOrigin(game.origin, sourceTask);
+      if (game.hasCover) {
+        showCoverImage(row.querySelector('.game-card-image'), window.forge.gameCover(game.filename).then(coverDataUrl).catch(() => undefined));
+      }
+      row.addEventListener('click', () => openGameDetails(game));
+      return item;
     });
-    gamesGrid.replaceChildren(...cards);
+    gamesList.replaceChildren(...rows);
     renderWorkbenchFiles(games);
-    gamesEmpty.hidden = cards.length > 0;
+    gamesEmpty.hidden = rows.length > 0;
     gamesEmpty.firstElementChild.textContent = '游戏库为空。生成游戏或将 HTML 文件放入 games 目录。';
     return true;
   } catch {
     if (request !== gamesRequest) return;
-    if (!gamesGrid.childElementCount) {
+    if (!gamesList.childElementCount) {
       gamesEmpty.firstElementChild.textContent = '游戏库读取失败。';
     }
     feedback('games-status', '无法读取游戏库，请刷新重试。', true);
@@ -973,7 +1033,7 @@ async function refreshGames() {
     if (request === gamesRequest) {
       refreshGamesButton.disabled = false;
       refreshWorkbenchButton.disabled = false;
-      gamesGrid.removeAttribute('aria-busy');
+      gamesList.removeAttribute('aria-busy');
       workbenchFiles.removeAttribute('aria-busy');
     }
   }
@@ -983,9 +1043,13 @@ function bindGameCover(card, { filename, hasCover }) {
   const image = card.querySelector('.game-card-image');
   const upload = card.querySelector('.game-card-upload');
   const picker = card.querySelector('.game-card-cover-file');
-  if (hasCover) {
+  function showUploadedCover() {
     upload.textContent = '更换展示图片';
+    upload.setAttribute('aria-label', upload.textContent + ' · ' + card.querySelector('h2').textContent);
     showCoverImage(image, window.forge.gameCover(filename).then(coverDataUrl).catch(() => undefined));
+  }
+  if (hasCover) {
+    showUploadedCover();
   }
   upload.addEventListener('click', () => picker.click());
   picker.addEventListener('change', async () => {
@@ -993,23 +1057,20 @@ function bindGameCover(card, { filename, hasCover }) {
     picker.value = '';
     if (!file || upload.disabled) return;
     upload.disabled = true;
-    feedback('games-status', '');
+    const status = card.querySelector('.feedback');
+    feedback(status, '');
     try {
       const { bytes } = await readCoverFile(file);
       const result = await window.forge.saveGameCover({ filename, cover: bytes });
       if (!result.ok) {
-        feedback('games-status', result.message, true);
+        feedback(status, result.message, true);
         return;
       }
-      if (await refreshGames()) {
-        feedback('games-status', '展示图片已保存。');
-        if (!byId('page-games').hidden && document.activeElement === document.body) {
-          const updated = Array.from(gamesGrid.children).find((entry) => entry.dataset.gameFilename === filename);
-          updated?.querySelector('.game-card-upload').focus();
-        }
-      }
+      showUploadedCover();
+      feedback(status, '展示图片已保存。');
+      await refreshGames();
     } catch (error) {
-      feedback('games-status', error.message || '无法上传展示图片，请重试。', true);
+      feedback(status, error.message || '无法上传展示图片，请重试。', true);
     } finally {
       upload.disabled = false;
     }
@@ -1027,6 +1088,16 @@ async function runLibraryAction(action, status = 'games-status') {
 }
 
 refreshGamesButton.addEventListener('click', refreshGames);
+byId('close-game-details').addEventListener('click', () => gameDetails.close());
+gameDetails.addEventListener('click', (event) => {
+  if (event.target === gameDetails) gameDetails.close();
+});
+gameDetails.addEventListener('close', () => {
+  if (gameDetails.open || byId('page-games').hidden || document.activeElement !== document.body) return;
+  const filename = gameDetailBody.firstElementChild?.dataset.gameFilename;
+  const row = Array.from(gamesList.querySelectorAll('.game-row')).find((entry) => entry.dataset.gameFilename === filename);
+  (row ?? refreshGamesButton).focus({ preventScroll: true });
+});
 refreshWorkbenchButton.addEventListener('click', refreshGames);
 byId('open-games').addEventListener('click', () => runLibraryAction(window.forge.openGames));
 cancelGameDelete.addEventListener('click', () => deleteGameDialog.close());
@@ -1056,6 +1127,7 @@ byId('delete-game-form').addEventListener('submit', async (event) => {
       if (task.revisionBase === filename) delete task.revisionBase;
     }
     deleteGameDialog.close();
+    gameDetails.close();
     const refreshed = await refreshGames();
     if (refreshed) feedback('games-status', '游戏已移入回收站。');
     if (changed) {
@@ -1082,6 +1154,7 @@ function activate(tab, focus = false) {
   }
   if (focus) tab.focus();
   if (tab.id !== 'tab-templates' && templateDetails.open) templateDetails.close();
+  if (tab.id !== 'tab-games' && gameDetails.open) gameDetails.close();
   if (tab.id === 'tab-templates') refreshPlugins();
   if (tab.id === 'tab-games' || tab.id === 'tab-workbench') refreshGames();
   if (tab.id === 'tab-workbench' && htmlEdit) htmlCodeView?.refresh();
@@ -1293,7 +1366,7 @@ function renderTurn(turn, task, version) {
   }
   if (!result.ok) {
     summary.textContent = result.message;
-    summary.classList.add('chat-failed');
+    summary.classList.add(result.code === 'GENERATION_CANCELLED' ? 'chat-pending' : 'chat-failed');
     const issues = node.querySelector('.chat-issues');
     for (const issue of result.issues || []) {
       const item = document.createElement('li');
@@ -1729,11 +1802,35 @@ byId('show-tasks').addEventListener('click', (event) => {
 });
 
 window.forge.onGenerationProgress(({ requestId, stage }) => {
-  if (generation?.requestId !== requestId || !Object.hasOwn(generationStageIndex, stage)) return;
+  if (generation?.requestId !== requestId || generation.cancelling) return;
   const { turn, panel } = generation;
+  if (Object.hasOwn(modelProgressLabels, stage)) {
+    generation.modelStatus = stage;
+    if (stage === 'model_output') generation.lastOutput = performance.now();
+    showGenerationTime(panel, turn);
+    return;
+  }
+  if (!Object.hasOwn(generationStageIndex, stage)) return;
+  generation.modelStatus = undefined;
   turn.generation.stage = generationStageIndex[stage];
   if (stage === 'local') turn.generation.local = true;
   showGenerationProgress(panel, turn);
+});
+
+cancelGenerationButton.addEventListener('click', async () => {
+  const current = generation;
+  if (!current || current.cancelling) return;
+  current.cancelling = true;
+  updateForm();
+  showGenerationTime(current.panel, current.turn);
+  try {
+    const result = await window.forge.cancelGeneration(current.requestId);
+    if (result.ok && result.cancelled) return;
+  } catch {}
+  if (current !== generation) return;
+  current.cancelling = false;
+  updateForm();
+  showGenerationTime(current.panel, current.turn);
 });
 
 form.addEventListener('submit', async (event) => {
@@ -1786,6 +1883,7 @@ form.addEventListener('submit', async (event) => {
     clearInterval(timer);
     turn.generation.elapsedMs = performance.now() - generation.startedAt;
     generation = undefined;
+    if (turn.result.code === 'GENERATION_CANCELLED' && !task.draft) task.draft = description;
     if (base && task.revisionBase === base.result.filename) {
       if (turn.result.ok && !task.draft) delete task.revisionBase;
       if (!turn.result.ok && !task.draft) task.draft = description;

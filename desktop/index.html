@@ -24,7 +24,10 @@
         <button id="tab-workbench" type="button" role="tab" aria-controls="page-workbench" aria-selected="false" tabindex="-1">工作台</button>
         <button id="tab-settings" type="button" role="tab" aria-controls="page-settings" aria-selected="false" tabindex="-1">我的</button>
       </nav>
-      <span id="mode" class="mode" role="status">正在连接生成引擎</span>
+      <div class="topbar-status">
+        <span id="mode" class="mode" role="status">正在连接生成引擎</span>
+        <button id="cancel-generation" class="button secondary" type="button" hidden>取消生成</button>
+      </div>
     </div>
   </header>
 
@@ -67,9 +70,10 @@
             <details id="template-info" class="chat-template-guide" hidden>
               <summary>玩法与通关验证</summary>
               <dl class="generation-guide">
-                <div><dt>玩法</dt><dd id="guide-gameplay"></dd></div>
-                <div id="guide-win-row"><dt>通关条件</dt><dd id="guide-win"></dd></div>
-                <div><dt>生成验证</dt><dd id="guide-validation"></dd></div>
+                <div><dt>基础规则</dt><dd id="guide-gameplay"></dd></div>
+                <div id="guide-win-row"><dt>胜负条件</dt><dd id="guide-win"></dd></div>
+                <div id="guide-settlement-row"><dt>结算</dt><dd id="guide-settlement"></dd></div>
+                <div id="guide-validation-row"><dt>生成验证</dt><dd id="guide-validation"></dd></div>
               </dl>
             </details>
             <label for="prompt" class="sr-only">游戏描述</label>
@@ -94,6 +98,7 @@
               <p class="chat-reply-summary"></p>
               <div class="chat-progress" hidden>
                 <ol class="chat-generation-steps" aria-label="生成步骤"></ol>
+                <p class="chat-model-progress" role="status" hidden></p>
                 <p class="chat-generation-time"></p>
               </div>
               <ul class="chat-issues" hidden></ul>
@@ -119,7 +124,7 @@
       </template>
     </section>
 
-    <section id="page-templates" role="tabpanel" aria-labelledby="tab-templates" hidden>
+    <section id="page-templates" class="list-page" role="tabpanel" aria-labelledby="tab-templates" hidden>
       <header class="page-heading heading-with-actions">
         <div>
           <h1>模板管理</h1>
@@ -132,13 +137,11 @@
           <button id="open-plugins" class="button secondary" type="button">打开插件目录</button>
         </div>
       </header>
-      <div class="template-workspace">
-        <section aria-label="模板列表">
-          <div id="template-grid" class="template-grid"><p class="hint">正在读取模板…</p></div>
-          <p id="plugin-warnings" class="notice" role="status" hidden></p>
-        </section>
-      </div>
-      <dialog id="template-details" class="template-details" aria-labelledby="template-detail-name">
+      <section class="list-scroll" aria-label="模板列表" tabindex="0">
+        <div id="template-grid" class="template-grid"><p class="hint">正在读取模板…</p></div>
+      </section>
+      <p id="plugin-warnings" class="notice" role="status" hidden></p>
+      <dialog id="template-details" class="side-drawer" aria-labelledby="template-detail-name">
         <div class="template-drawer-content">
           <div class="template-drawer-actions">
             <button id="close-template" class="button secondary" type="button" autofocus>关闭</button>
@@ -156,7 +159,7 @@
             <div id="template-detail-html-row" hidden><dt>HTML 文件</dt><dd id="template-detail-html"></dd></div>
           </dl>
           <div id="template-detail-defaults" class="template-defaults" hidden>
-            <h3>默认设定</h3>
+            <h3>基础规则、胜负和结算</h3>
             <p></p>
           </div>
           <div class="template-detail-actions">
@@ -203,8 +206,8 @@
               <input id="new-template-description" name="description" type="text" maxlength="240" placeholder="例如：在遗迹中寻找钥匙，避开墙壁并抵达出口。" required>
             </div>
             <div class="field">
-              <label for="new-template-defaults">默认设定</label>
-              <textarea id="new-template-defaults" name="defaults" maxlength="1500" placeholder="写下每次生成时可复用的主题、场景、难度或目标。" required></textarea>
+              <label for="new-template-defaults">基础规则、胜负和结算</label>
+              <textarea id="new-template-defaults" name="defaults" maxlength="1500" placeholder="例如：翻开两张牌进行配对；限时内配齐获胜，超时失败；结算显示配对数。" required></textarea>
               <p class="hint">在线模型会用这些设定补充游戏描述。</p>
             </div>
             <button id="save-new-template" class="button primary" type="submit">生成插件 JAR</button>
@@ -222,12 +225,12 @@
           </header>
           <section aria-labelledby="template-purpose-title">
             <h3 id="template-purpose-title">模板的作用</h3>
-            <p>玩法模板规定关卡数据、通关条件和游戏逻辑。模型按模板的 JSON Schema 生成关卡，模板先校验关卡，再把数据填入自带的 HTML。网格迷宫会检查玩家能否拿到钥匙并抵达出口。</p>
-            <p>空模板在在线模式下由模型直接生成完整 HTML，程序检查文档格式，玩法可通过试玩确认。</p>
+            <p>在线生成时，玩法模板提供基础规则、胜负和结算要求。模型根据用户输入生成完整 HTML，可定制画风、操作、难度和扩展机制。空模板适合自由设计玩法。</p>
+            <p>本地示例使用插件预置的关卡和页面。在线游戏的玩法可以通过试玩确认。</p>
           </section>
           <section aria-labelledby="template-create-title">
             <h3 id="template-create-title">如何创建模板</h3>
-            <p>点「创建模板」可手动填写模板资料，也可选择 HTML 后让 AI 从源码提取玩法和默认设定。确认资料后可生成可分享的插件 JAR。开发带独立校验的玩法时，可以实现 Java 模板接口。</p>
+            <p>点「创建模板」可填写基础规则、胜负和结算，也可让 AI 从已有 HTML 提取这些规则。附带的 HTML 可供在线模型参考。确认资料后可生成可分享的插件 JAR。</p>
             <ol class="template-guide-steps">
               <li>以 <code>plugins/grid-maze</code> 为起点创建 Maven 模块，依赖 <code>template-spi</code>，并为新模板设置唯一的 ID。</li>
               <li>实现 <code>GameTemplate</code>。在 <code>descriptor()</code> 中提供名称、简介、关卡 Schema 和示例。可用 <code>generationGuide()</code> 补充生成页的玩法、通关条件、验证方式和输入提示。</li>
@@ -255,7 +258,7 @@ mvn -f plugins/grid-maze/pom.xml package</code></pre>
       </template>
     </section>
 
-    <section id="page-games" role="tabpanel" aria-labelledby="tab-games" hidden>
+    <section id="page-games" class="list-page" role="tabpanel" aria-labelledby="tab-games" hidden>
       <header class="page-heading heading-with-actions">
         <div>
           <h1>游戏库</h1>
@@ -266,30 +269,57 @@ mvn -f plugins/grid-maze/pom.xml package</code></pre>
           <button id="open-games" class="button secondary" type="button">打开游戏目录</button>
         </div>
       </header>
-      <div id="games-grid" class="games-grid" role="list" aria-label="游戏列表"></div>
-      <div id="games-empty" class="empty" role="status"><p>正在读取游戏库…</p></div>
+      <section class="list-scroll" aria-label="游戏列表" tabindex="0">
+        <div id="games-list" class="games-list" role="list"></div>
+        <div id="games-empty" class="empty" role="status"><p>正在读取游戏库…</p></div>
+      </section>
       <p id="games-status" class="hint feedback" role="status"></p>
-      <template id="game-card">
-        <article class="game-card" role="listitem">
+      <template id="game-row">
+        <div role="listitem">
+          <button type="button" class="game-row" aria-haspopup="dialog" aria-controls="game-details">
+            <span class="game-card-cover" aria-hidden="true">
+              <span class="game-card-icon"></span><img class="game-card-image" alt="" hidden>
+            </span>
+            <span class="game-row-body">
+              <span class="game-row-name"></span>
+              <span class="hint game-row-origin"></span>
+            </span>
+            <time class="hint game-row-date"></time>
+            <span class="game-row-arrow" aria-hidden="true"></span>
+          </button>
+        </div>
+      </template>
+      <dialog id="game-details" class="side-drawer" aria-labelledby="game-detail-name">
+        <div class="template-drawer-content">
+          <div class="template-drawer-actions">
+            <button id="close-game-details" class="button secondary" type="button" autofocus>关闭</button>
+          </div>
+          <div id="game-detail-body"></div>
+        </div>
+      </dialog>
+      <template id="game-detail">
+        <div class="game-detail">
+          <h2 id="game-detail-name"></h2>
           <div class="game-card-cover" aria-hidden="true">
             <span class="game-card-icon"></span><img class="game-card-image" alt="" hidden>
           </div>
-          <div class="game-card-body">
-            <h2 class="game-card-name"></h2>
-            <time class="hint game-card-date"></time>
-            <p class="hint game-card-origin"></p>
-            <div class="game-card-actions">
-              <button type="button" class="button primary game-card-play">试玩</button>
-              <button type="button" class="button secondary game-card-chat">启动对话</button>
-              <button type="button" class="button secondary game-card-edit">编辑 HTML</button>
-              <button type="button" class="button secondary game-card-upload" aria-haspopup="dialog">上传展示图片</button>
-              <input class="game-card-cover-file" type="file" accept=".png,.jpg,.jpeg,.webp" hidden>
-              <button type="button" class="button secondary rename-game" aria-haspopup="dialog">重命名</button>
-              <button type="button" class="button secondary game-card-delete" aria-haspopup="dialog">删除</button>
-              <button type="button" class="button secondary game-card-task" hidden>查看来源任务</button>
-            </div>
+          <dl class="template-facts">
+            <div><dt>来源</dt><dd class="game-detail-origin"></dd></div>
+            <div><dt>修改时间</dt><dd><time></time></dd></div>
+            <div><dt>文件</dt><dd class="game-detail-file"></dd></div>
+          </dl>
+          <div class="game-card-actions">
+            <button type="button" class="button primary game-card-play">试玩</button>
+            <button type="button" class="button secondary game-card-chat">启动对话</button>
+            <button type="button" class="button secondary game-card-edit">编辑 HTML</button>
+            <button type="button" class="button secondary game-card-task" hidden>查看来源任务</button>
+            <button type="button" class="button secondary game-card-upload" aria-haspopup="dialog">上传展示图片</button>
+            <input class="game-card-cover-file" type="file" accept=".png,.jpg,.jpeg,.webp" hidden>
+            <button type="button" class="button secondary rename-game" aria-haspopup="dialog">重命名</button>
+            <button type="button" class="button secondary game-card-delete" aria-haspopup="dialog">删除</button>
           </div>
-        </article>
+          <p class="hint feedback" role="status"></p>
+        </div>
       </template>
     </section>
 
@@ -380,6 +410,9 @@ mvn -f plugins/grid-maze/pom.xml package</code></pre>
                 <div class="field model-field-wide">
                   <label for="model-url">供应商地址</label>
                   <input id="model-url" type="url" maxlength="500" placeholder="https://api.openai.com/v1/" required>
+                  <label class="model-url-option" for="model-exact-url">
+                    <input id="model-exact-url" type="checkbox"> 使用完整接口地址（不加后缀）
+                  </label>
                 </div>
                 <div class="field">
                   <label for="model-name">模型名称</label>

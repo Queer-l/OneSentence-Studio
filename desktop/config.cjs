@@ -76,6 +76,7 @@ function modelProfiles(config) {
     name: '原有模型配置',
     format: config.modelFormat || 'openai',
     modelBaseUrl: config.modelBaseUrl || '',
+    useExactModelUrl: config.useExactModelUrl === true,
     modelName: config.modelName || '',
     useEnvironmentKey: true
   }];
@@ -88,8 +89,8 @@ function activeProfileId(config) {
 function settings(config) {
   return {
     activeProfileId: activeProfileId(config),
-    profiles: modelProfiles(config).map(({ id, name, format, modelBaseUrl, modelName, encryptedKey, useEnvironmentKey }) => ({
-      id, name, format, modelBaseUrl, modelName,
+    profiles: modelProfiles(config).map(({ id, name, format, modelBaseUrl, useExactModelUrl, modelName, encryptedKey, useEnvironmentKey }) => ({
+      id, name, format, modelBaseUrl, modelName, useExactModelUrl: useExactModelUrl === true,
       hasApiKey: Boolean(useEnvironmentKey ? process.env.GAMEFORGE_MODEL_API_KEY?.trim() : encryptedKey)
     }))
   };
@@ -107,7 +108,8 @@ function profileFromInput(input, allowEmptyKey = false) {
     const url = new URL(endpoint);
     if (!['http:', 'https:'].includes(url.protocol) || !url.hostname ||
         url.username || url.password || endpoint.includes('?') || endpoint.includes('#')) return null;
-    return { name, format: input.format, modelBaseUrl: url.href, modelName, apiKey };
+    const useExactModelUrl = input.useExactModelUrl === true;
+    return { name, format: input.format, modelBaseUrl: url.href, useExactModelUrl, modelName, apiKey };
   } catch {
     return null;
   }

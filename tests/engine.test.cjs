@@ -4,6 +4,7 @@ const { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, 
 const { tmpdir } = require('node:os');
 const { createServer } = require('node:http');
 const { join, resolve } = require('node:path');
+const { createInterface } = require('node:readline');
 const test = require('node:test');
 const { readTuning, tunedHtml, tuningValues } = require('../desktop/tuning.cjs');
 const { readEditSource } = require('../desktop/games.cjs');
@@ -28,20 +29,24 @@ function fixture(context, enabledPlugins = []) {
     level: join(out, 'game.level.json'),
     plugins,
     enable,
-    runOnline(request, stages = []) {
+    runOnline(request, stages = [], onStage) {
       return new Promise((resolve, reject) => {
         const child = spawn(java, ['-jar', jar, '--home', home, '--out', out], {
           env: { ...process.env, GAMEFORGE_MODEL_API_KEY: 'test-key' }, timeout: 25_000
         });
         let output = '';
-        let diagnostics = '';
         child.stdout.setEncoding('utf8').on('data', (chunk) => { output += chunk; });
-        child.stderr.setEncoding('utf8').on('data', (chunk) => { diagnostics += chunk; });
+        createInterface({ input: child.stderr }).on('line', (line) => {
+          const match = /^GAMEFORGE_PROGRESS (\w+)$/.exec(line);
+          if (match) {
+            stages.push(match[1]);
+            onStage?.(match[1]);
+          }
+        });
         child.on('error', reject);
         child.on('close', (code) => {
           try {
             assert.equal(code, 0);
-            for (const match of diagnostics.matchAll(/^GAMEFORGE_PROGRESS (\w+)\r?$/gm)) stages.push(match[1]);
             resolve(JSON.parse(output));
           } catch (error) {
             reject(error);
@@ -94,22 +99,25 @@ test('模板封面随 JAR 导入，重新打包时可保留、替换和移除', 
   assert.equal(imported.run(read).code, 'TEMPLATE_COVER_UNAVAILABLE');
 });
 
-test('翻牌续改要求模型返回可渲染的卡面，数量不符时请求修正', async (context) => {
+test('翻牌模板允许换画风和操作，旧版关卡可续改为完整 HTML', async (context) => {
   const filename = 'arcade-memory.jar';
   const engine = fixture(context, [filename]);
   copyFileSync(join(runtime, 'bundled-arcade', filename), join(engine.plugins, filename));
   const previousLevel = { title: '小猫记忆翻牌', theme: '阳光猫咪咖啡馆', pairs: 6, seconds: 60 };
-  const faces = ['🐱橘猫', '🐈黑猫', '😺笑脸猫', '😸开心猫', '😻爱心猫', '😽亲亲猫'];
   const requests = [];
-  const optimizedPrompt = '把现有的六对卡面改成可区分的小猫图案，保留计时和场景。';
+  const optimizedPrompt = '改成霓虹猫咪卡面，加入键盘操作，保留限时配对。';
+  const previousHtml = engine.run({ action: 'generate', templateId: 'arcade-memory', prompt: '猫咪翻牌' });
+  assert.equal(previousHtml.ok, true);
+  const game = { title: '霓虹猫咪翻牌',
+    html: '<!doctype html><html><head><style>body{background:#092155}</style></head><body>键盘翻牌</body></html>' };
+  const draft = { ...game, html: game.html.replace('</body>', '<script src="cards.js"></script></body>') };
   const server = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString());
     const content = body.input[0].content[0].text;
     requests.push(JSON.parse(content.slice(content.indexOf('\n') + 1)));
-    const level = requests.length === 1 ? { optimizedPrompt }
-      : { ...previousLevel, faces: requests.length === 2 ? faces.slice(0, 4) : faces };
+    const level = requests.length === 1 ? { optimizedPrompt } : requests.length === 2 ? draft : game;
     response.end(JSON.stringify({ status: 'completed', output: [{ type: 'message',
       content: [{ type: 'output_text', text: JSON.stringify(level) }] }] }));
   });
@@ -121,24 +129,34 @@ test('翻牌续改要求模型返回可渲染的卡面，数量不符时请求�
   }));
   const stages = [];
   const result = await engine.runOnline({
-    action: 'generate', templateId: 'arcade-memory', prompt: '要求卡面是小猫的图案',
+    action: 'generate', templateId: 'arcade-memory', prompt: '换成霓虹猫咪，支持键盘',
     context: ['猫咪咖啡馆的翻牌游戏'], previousLevel, keepLevel: true
   }, stages);
   assert.equal(result.ok, true, result.message);
-  assert.deepEqual(stages, ['OPTIMIZE', 'GENERATE', 'EXPORT']);
+  assert.equal(result.templateId, 'arcade-memory');
+  assert.deepEqual(stages.filter((stage) => !stage.startsWith('MODEL_')), ['OPTIMIZE', 'GENERATE', 'EXPORT']);
   assert.equal(requests.length, 3);
-  assert.equal(requests[0].prompt, '要求卡面是小猫的图案');
+  assert.equal(requests[0].prompt, '换成霓虹猫咪，支持键盘');
   assert.equal(requests[0].revision, true);
   assert.deepEqual(requests[0].previousRequests, ['猫咪咖啡馆的翻牌游戏']);
-  assert.ok(requests[0].templateRules.gameplay);
+  assert.deepEqual(Object.keys(requests[0].templateRules).sort(), ['gameplay', 'outcome', 'settlement']);
+  assert.match(requests[0].templateRules.outcome, /时间耗尽/);
   assert.equal(requests[0].previousLevel, undefined);
-  assert.deepEqual(requests[1].previousLevel, previousLevel);
-  assert.ok(requests[1].schema.required.includes('faces'));
+  assert.deepEqual(exportedLevel(requests[1].previousLevel.html), previousLevel);
+  assert.deepEqual(requests[1].schema.required, ['title', 'html']);
+  assert.equal(requests[1].exampleLevel, undefined);
+  assert.deepEqual(requests[1].templateRules, requests[0].templateRules);
   assert.deepEqual(requests.slice(1).map(({ prompt }) => prompt), [optimizedPrompt, optimizedPrompt]);
-  assert.match(requests[2].validationIssues.find((issue) => issue.path === '/faces').message, /pairs/);
+  assert.match(requests[2].validationIssues.find((issue) => issue.path === '/html').message, /script src/);
   const html = readFileSync(engine.html, 'utf8');
-  assert.deepEqual(exportedLevel(html), { ...previousLevel, faces });
-  assert.match(html, /level\.faces\.map/);
+  assert.match(html, /#092155/);
+  assert.deepEqual(readEditSource(html, JSON.parse(readFileSync(engine.level, 'utf8'))).source, game.html);
+  const second = await engine.runOnline({
+    action: 'generate', templateId: 'arcade-memory', prompt: '改成纸牌风',
+    previousLevel: JSON.parse(readFileSync(engine.level, 'utf8'))
+  });
+  assert.equal(second.ok, true, second.message);
+  assert.deepEqual(requests.at(-1).previousLevel, game);
 });
 
 function exportedLevel(html) {
@@ -258,7 +276,9 @@ test('Responses 使用正确路径、请求格式和 SSE 或 JSON 响应', async
       response.end(JSON.stringify({ error: { message: 'Response input messages must contain the word json.' } }));
       return;
     }
-    const result = requests.length === 1 ? { ok: true } : requests.length === 2 ? { optimizedPrompt: '  ' } : game;
+    const input = JSON.parse(body.input[0].content[0].text.split('\n')[1]);
+    const result = input.test === 'connection' ? { ok: true } : Object.hasOwn(input, 'revision')
+      ? { optimizedPrompt: '  ' } : game;
     const output = [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result) }] }];
     if (requests.length === 1) {
       response.setHeader('Content-Type', 'text/event-stream');
@@ -292,6 +312,18 @@ test('Responses 使用正确路径、请求格式和 SSE 或 JSON 响应', async
     assert.equal(body.text.format.type, 'json_object');
     assert.equal(body.input[0].content[0].type, 'input_text');
   }
+  requests.length = 0;
+  const exact = base + '/custom/';
+  assert.deepEqual(await engine.runOnline({
+    action: 'testModel', ...model, modelBaseUrl: exact, useExactModelUrl: true
+  }), { ok: true });
+  writeFileSync(engine.config, JSON.stringify({
+    modelMode: 'online', modelFormat: model.format, modelBaseUrl: exact,
+    modelName: model.modelName, useExactModelUrl: true
+  }));
+  const exactResult = await engine.runOnline({ action: 'generate', prompt: '做一个跳跃测试游戏' });
+  assert.equal(exactResult.ok, true, exactResult.message);
+  assert.deepEqual(requests.map(({ path }) => path), Array(3).fill('/api/codex/custom/'));
 });
 
 test('自由生成把离线依赖问题和原稿交给模型修复', async (context) => {
@@ -369,8 +401,61 @@ test('自由生成把离线依赖问题和原稿交给模型修复', async (cont
   const failedStages = [];
   const failure = await engine.runOnline(request, failedStages);
   assert.equal(failure.code, 'INVALID_GAME_HTML');
-  assert.deepEqual(failedStages, ['OPTIMIZE', 'GENERATE']);
+  assert.deepEqual(failedStages.filter((stage) => !stage.startsWith('MODEL_')), ['OPTIMIZE', 'GENERATE']);
   assert.equal(prompts.length, 4);
   assert.equal(optimizations.length, 2);
   assert.deepEqual(JSON.parse(readFileSync(engine.level, 'utf8')), repaired);
+});
+
+test('流式进度在响应结束前更新，鉴权失败无需再尝试生成', async (context) => {
+  const engine = fixture(context);
+  const stages = [];
+  const payload = JSON.stringify({
+    title: '流式进度', html: '<!doctype html><html><body>Streaming game</body></html>'
+  });
+  let finish;
+  let deny = false;
+  let deniedRequests = 0;
+  const event = (value) => 'data: ' + JSON.stringify(value) + '\n\n';
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    if (deny) {
+      deniedRequests += 1;
+      response.writeHead(401).end();
+      return;
+    }
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    const input = JSON.parse(body.input[0].content[0].text.split('\n')[1]);
+    if (Object.hasOwn(input, 'revision')) {
+      response.end(JSON.stringify({ output: [{ type: 'message', content: [
+        { type: 'output_text', text: JSON.stringify({ optimizedPrompt: input.prompt }) }
+      ] }] }));
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    finish = () => response.end(event({ type: 'response.completed', response: {} }));
+    response.write(': keepalive\n\n' + event({ type: 'response.output_text.delta', delta: payload }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(() => new Promise((resolve) => server.close(resolve)));
+  writeFileSync(engine.config, JSON.stringify({
+    modelMode: 'online', modelFormat: 'responses', modelName: 'test-model',
+    modelBaseUrl: 'http://127.0.0.1:' + server.address().port + '/v1'
+  }));
+  const request = { action: 'generate', prompt: '生成一个流式测试游戏' };
+  const result = await engine.runOnline(request, stages, (stage) => {
+    if (stage === 'MODEL_OUTPUT') finish();
+  });
+  assert.equal(result.ok, true, result.message);
+  assert.deepEqual(stages, ['OPTIMIZE', 'MODEL_REQUEST', 'MODEL_ACCEPTED',
+    'GENERATE', 'MODEL_REQUEST', 'MODEL_ACCEPTED', 'MODEL_OUTPUT', 'EXPORT']);
+
+  deny = true;
+  stages.length = 0;
+  const failure = await engine.runOnline(request, stages);
+  assert.equal(failure.code, 'MODEL_AUTH');
+  assert.match(failure.message, /401/);
+  assert.equal(deniedRequests, 1);
+  assert.deepEqual(stages, ['OPTIMIZE', 'MODEL_REQUEST']);
 });

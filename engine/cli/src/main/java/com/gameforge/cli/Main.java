@@ -9,6 +9,7 @@ import com.gameforge.core.GameForge;
 import com.gameforge.core.GenerationException;
 import com.gameforge.core.TemplateRegistry;
 import com.gameforge.core.TemplatePluginPackage;
+import com.gameforge.core.TemplateRules;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -67,7 +68,8 @@ public final class Main {
         Path output = Path.of(args[3]).toAbsolutePath().normalize();
         if (action.equals("testModel")) {
             var model = new EngineConfig("online", string(request, "modelBaseUrl", false),
-                    string(request, "modelName", false), List.of(), string(request, "format", false), List.of());
+                    string(request, "modelName", false), List.of(), string(request, "format", false), List.of(),
+                    request.path("useExactModelUrl").asBoolean(false));
             GameForge.testModel(model);
             return JSON.createObjectNode().put("ok", true);
         }
@@ -132,12 +134,15 @@ public final class Main {
             if (guide != null) {
                 item.set("generationGuide", JSON.valueToTree(guide));
             }
+            var rules = TemplateRules.of(entry.template());
+            if (rules != null) item.set("templateRules", JSON.valueToTree(rules));
             if (entry.pluginFile() != null) {
                 item.put("pluginFile", entry.pluginFile());
             }
             var custom = entry.customDefinition();
+            if (custom != null) item.put("defaults", custom.defaults());
             if (custom != null && entry.pluginFile() != null) {
-                item.put("baseName", entry.baseName()).put("defaults", custom.defaults());
+                item.put("baseName", entry.baseName());
                 if (custom.html() != null) item.put("htmlName", custom.html().name());
             }
         }
