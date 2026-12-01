@@ -110,7 +110,8 @@ public final class Main {
                         throw new GenerationException("INVALID_REVISION", "原版本数据格式无效。");
                     }
                     var result = new GameForge(registry, config).generate(prompt, templateId, context(request),
-                            previousLevel, request.path("keepLevel").asBoolean(false), output);
+                            previousLevel, request.path("keepLevel").asBoolean(false), output,
+                            stage -> System.err.println("GAMEFORGE_PROGRESS " + stage.name()));
                     ObjectNode value = JSON.valueToTree(result);
                     value.put("ok", true).put("modelMode", config.modelMode());
                     yield value;

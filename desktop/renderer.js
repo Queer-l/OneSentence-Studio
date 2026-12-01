@@ -13,14 +13,8 @@ let templates = [];
 let templatePackages = {};
 let busy = false;
 let generation;
-const generationStages = {
-  prepare: { value: 0, text: '正在准备生成…' },
-  online: { value: 1, text: '正在请求模型并生成 HTML…' },
-  local: { value: 1, text: '正在生成本地示例…' },
-  save: { value: 2, text: '正在保存 HTML 文件…' },
-  done: { value: 3, text: 'HTML 已生成' },
-  error: { text: 'HTML 生成失败，请查看对话中的提示。' }
-};
+const generationStages = ['优化提示词', '生成游戏', '创建 HTML 文件'];
+const generationStageIndex = { optimize: 0, generate: 1, local: 1, export: 2 };
 let ready = false;
 let onlineModel = false;
 let templateRequest = 0;
@@ -41,20 +35,32 @@ function updateForm() {
     : base && !onlineModel ? '请在「我的」启用在线模型后发送。' : '';
   notice.hidden = !notice.textContent;
   button.setAttribute('aria-label', busy ? '正在生成' : '发送生成请求');
-  showGenerationProgress();
 }
 
-function showGenerationProgress() {
-  const panel = byId('generation-progress');
-  panel.hidden = !generation || generation.task !== activeTask;
-  if (panel.hidden) return;
-  const { value, text } = generationStages[generation.stage];
-  panel.dataset.state = generation.stage;
-  const label = byId('generation-stage');
-  if (label.textContent !== text) label.textContent = text;
-  const bar = byId('generation-bar');
-  bar.hidden = value == null;
-  if (value != null) bar.value = value;
+function showGenerationProgress(panel, turn) {
+  const status = turn.generation;
+  panel.hidden = !status;
+  if (!status) return;
+  const steps = panel.querySelector('.chat-generation-steps');
+  steps.setAttribute('aria-live', turn.result ? 'off' : 'polite');
+  steps.replaceChildren(...generationStages.map((label, index) => {
+    const step = document.createElement('li');
+    let state = '等待';
+    if (index === 0 && status.local) state = '已跳过';
+    else if (turn.result?.ok || index < status.stage) state = '已完成';
+    else if (index === status.stage) state = turn.result ? '已停止' : '进行中';
+    step.textContent = label + ' · ' + state;
+    if (state === '进行中') step.setAttribute('aria-current', 'step');
+    return step;
+  }));
+  showGenerationTime(panel, turn);
+}
+
+function showGenerationTime(panel, turn) {
+  const elapsed = turn.generation.elapsedMs ?? performance.now() - generation.startedAt;
+  const seconds = Math.floor(elapsed / 1000);
+  const label = panel.querySelector('.chat-generation-time');
+  label.textContent = (turn.result ? '总耗时 ' : '已用时 ') + Math.floor(seconds / 60) + ' 分 ' + (seconds % 60) + ' 秒';
 }
 
 function updateTemplateGuide() {
@@ -818,6 +824,7 @@ function showGameName(card, name) {
   card.querySelector('.game-card-play, .chat-play').setAttribute('aria-label', '试玩 ' + name);
   card.querySelector('.rename-game').setAttribute('aria-label', '重命名 ' + name);
   card.querySelector('.game-card-edit')?.setAttribute('aria-label', '编辑 HTML ' + name);
+  card.querySelector('.game-card-chat')?.setAttribute('aria-label', '启动对话 ' + name);
   card.querySelector('.game-card-delete')?.setAttribute('aria-label', '删除 ' + name);
   const upload = card.querySelector('.game-card-upload');
   upload?.setAttribute('aria-label', upload.textContent + ' · ' + name);
@@ -900,7 +907,8 @@ async function refreshGames() {
       for (const turn of task.turns) {
         if (!turn.result?.ok) continue;
         const { filename, deleted } = turn.result;
-        savedOrigins.set(filename, gameOrigin(task, turn, ++version));
+        version += 1;
+        if (turn.htmlAction !== 'library') savedOrigins.set(filename, gameOrigin(task, turn, version));
         if (deleted && availableGames.has(filename)) {
           delete turn.result.deleted;
           restored = true;
@@ -939,6 +947,7 @@ async function refreshGames() {
       });
       const play = card.querySelector('.game-card-play');
       play.addEventListener('click', () => runLibraryAction(() => window.forge.playGame(previewRequest(card, game.filename))));
+      card.querySelector('.game-card-chat').addEventListener('click', () => startGameConversation(game, sourceTask));
       card.querySelector('.game-card-edit').addEventListener('click', () => runLibraryAction(() => editLibraryHtml(game)));
       card.querySelector('.game-card-delete').addEventListener('click', () => {
         deletingGame = game.filename;
@@ -1098,13 +1107,39 @@ function newTask(name, templateId) {
   return { id: crypto.randomUUID(), name, templateId, draft: '', turns: [] };
 }
 
+function startGameConversation(game, sourceTask) {
+  const { filename } = game;
+  const hasGame = (turn) => turn.result?.ok && !turn.result.deleted && turn.result.filename === filename;
+  let task = sourceTask?.turns.some(hasGame) ? sourceTask
+    : tasks.items.find((item) => item.turns.some((turn) => turn.htmlAction === 'library' && hasGame(turn)));
+  if (!task) {
+    const title = (gameNames[filename] ?? game.title).slice(0, 100);
+    task = newTask(title, 'blank');
+    task.turns.push({
+      prompt: '从游戏库打开「' + title + '」',
+      templateId: 'blank',
+      templateName: '游戏库 HTML',
+      htmlAction: 'library',
+      result: { ok: true, title, filename, solution: [], savedToLibrary: true }
+    });
+    tasks.items.unshift(task);
+  }
+  task.revisionBase = filename;
+  activate(byId('tab-generate'));
+  openTask(task);
+  saveTasks();
+}
+
 function restoreTasks() {
   try {
     const saved = JSON.parse(localStorage.getItem('gameforge.tasks.v1'));
     if (Array.isArray(saved?.items) && saved.items.length) {
       for (const task of saved.items) {
         for (const turn of task.turns) {
-          if (!turn.result) turn.result = { ok: false, message: '上次生成已中断，可以重新发送。' };
+          if (!turn.result) {
+            turn.result = { ok: false, message: '上次生成已中断，可以重新发送。' };
+            delete turn.generation;
+          }
         }
       }
       return saved;
@@ -1248,7 +1283,10 @@ function renderTurn(turn, task, version) {
   node.querySelector('.chat-user p').textContent = turn.prompt;
   const summary = node.querySelector('.chat-reply-summary');
   const result = turn.result;
+  const progress = node.querySelector('.chat-progress');
+  showGenerationProgress(progress, turn);
   if (!result) {
+    if (generation?.turn === turn) generation.panel = progress;
     summary.textContent = '正在生成游戏…';
     summary.classList.add('chat-pending');
     return node;
@@ -1265,7 +1303,8 @@ function renderTurn(turn, task, version) {
     issues.hidden = !issues.childElementCount;
     return node;
   }
-  summary.textContent = turn.htmlAction === 'import' ? 'HTML 已导入任务。'
+  summary.textContent = turn.htmlAction === 'library' ? '已选用游戏库中的 HTML。'
+    : turn.htmlAction === 'import' ? 'HTML 已导入任务。'
     : turn.htmlAction === 'overwrite' ? 'HTML 已覆盖保存。'
     : turn.htmlAction === 'edit' ? 'HTML 已保存为新版本。'
     : turn.tuned ? '调参版本已保存到游戏库。'
@@ -1296,7 +1335,8 @@ function renderTurn(turn, task, version) {
   const edit = card.querySelector('.chat-edit-html');
   edit.addEventListener('click', () => runResultAction(edit, status, () => editHtmlDocument(
     () => window.forge.readHtml(result.filename),
-    { task, baseFilename: result.filename, baseVersion: origin.version }, card.querySelector('h3').textContent
+    turn.htmlAction === 'library' ? { library: true, baseFilename: result.filename }
+      : { task, baseFilename: result.filename, baseVersion: origin.version }, card.querySelector('h3').textContent
   )));
   card.querySelector('.chat-revise').addEventListener('click', () => {
     task.revisionBase = result.filename;
@@ -1689,9 +1729,11 @@ byId('show-tasks').addEventListener('click', (event) => {
 });
 
 window.forge.onGenerationProgress(({ requestId, stage }) => {
-  if (!busy || generation?.requestId !== requestId || !Object.hasOwn(generationStages, stage)) return;
-  generation.stage = stage;
-  showGenerationProgress();
+  if (generation?.requestId !== requestId || !Object.hasOwn(generationStageIndex, stage)) return;
+  const { turn, panel } = generation;
+  turn.generation.stage = generationStageIndex[stage];
+  if (stage === 'local') turn.generation.local = true;
+  showGenerationProgress(panel, turn);
 });
 
 form.addEventListener('submit', async (event) => {
@@ -1712,14 +1754,20 @@ form.addEventListener('submit', async (event) => {
   const origin = {
     taskId: task.id, taskName: taskTitle(task), templateName: turn.templateName.slice(0, 100), version: completed.length + 1
   };
-  const revision = base && { filename: base.result.filename, title: base.result.title };
-  if (base) origin.baseVersion = gameOrigin(task, base, completed.indexOf(base) + 1).version;
+  const revision = base && {
+    filename: base.result.filename, title: base.result.title, library: base.htmlAction === 'library'
+  };
+  if (base) {
+    origin.baseVersion = gameOrigin(task, base, completed.indexOf(base) + 1).version;
+    origin.version = Math.max(origin.version, origin.baseVersion + 1);
+  }
   task.turns.push(turn);
   task.draft = '';
   task.templateId = templateId;
   busy = true;
   const requestId = crypto.randomUUID();
-  generation = { task, requestId, stage: 'prepare' };
+  turn.generation = { stage: -1 };
+  generation = { turn, requestId, startedAt: performance.now() };
   prompt.value = '';
   saveTasks();
   updateForm();
@@ -1727,6 +1775,7 @@ form.addEventListener('submit', async (event) => {
   byId('chat-welcome').hidden = true;
   const pending = renderTurn(turn, task, origin.version);
   byId('chat-messages').append(pending);
+  const timer = setInterval(() => showGenerationTime(generation.panel, turn), 1000);
   scrollConversation();
   try {
     turn.result = await window.forge.generate({ prompt: description, templateId, context, origin, revision, requestId });
@@ -1734,7 +1783,9 @@ form.addEventListener('submit', async (event) => {
     turn.result = { ok: false, message: '生成失败，请重试。' };
   } finally {
     busy = false;
-    generation.stage = turn.result.ok ? 'done' : 'error';
+    clearInterval(timer);
+    turn.generation.elapsedMs = performance.now() - generation.startedAt;
+    generation = undefined;
     if (base && task.revisionBase === base.result.filename) {
       if (turn.result.ok && !task.draft) delete task.revisionBase;
       if (!turn.result.ok && !task.draft) task.draft = description;

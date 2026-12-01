@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'">
   <title>一句话游戏工坊</title>
+  <link rel="icon" href="app-icon.svg" type="image/svg+xml">
   <script src="theme.js"></script>
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="editor-assets/editor.css">
@@ -15,7 +16,7 @@
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>一句话游戏工坊</div>
+      <div class="brand"><img class="brand-mark" src="app-icon.svg" alt="">一句话游戏工坊</div>
       <nav class="navigation" role="tablist" aria-label="主导航">
         <button id="tab-generate" type="button" role="tab" aria-controls="page-generate" aria-selected="true">生成</button>
         <button id="tab-templates" type="button" role="tab" aria-controls="page-templates" aria-selected="false" tabindex="-1">模板管理</button>
@@ -82,10 +83,6 @@
               <button id="generate" class="chat-send" type="submit" aria-label="发送生成请求" disabled><span aria-hidden="true"></span></button>
             </div>
           </form>
-          <div id="generation-progress" class="chat-progress" hidden>
-            <p id="generation-stage" role="status" aria-atomic="true"></p>
-            <progress id="generation-bar" max="3" value="0" aria-label="HTML 生成阶段" aria-describedby="generation-stage"></progress>
-          </div>
         </div>
       </section>
       <template id="chat-turn">
@@ -95,6 +92,10 @@
             <span class="chat-reply-icon" aria-hidden="true">✦</span>
             <div class="chat-reply-body">
               <p class="chat-reply-summary"></p>
+              <div class="chat-progress" hidden>
+                <ol class="chat-generation-steps" aria-label="生成步骤"></ol>
+                <p class="chat-generation-time"></p>
+              </div>
               <ul class="chat-issues" hidden></ul>
               <article class="chat-result" hidden>
                 <div class="chat-result-heading">
@@ -279,6 +280,7 @@ mvn -f plugins/grid-maze/pom.xml package</code></pre>
             <p class="hint game-card-origin"></p>
             <div class="game-card-actions">
               <button type="button" class="button primary game-card-play">试玩</button>
+              <button type="button" class="button secondary game-card-chat">启动对话</button>
               <button type="button" class="button secondary game-card-edit">编辑 HTML</button>
               <button type="button" class="button secondary game-card-upload" aria-haspopup="dialog">上传展示图片</button>
               <input class="game-card-cover-file" type="file" accept=".png,.jpg,.jpeg,.webp" hidden>

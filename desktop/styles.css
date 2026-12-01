@@ -71,8 +71,7 @@ body { margin: 0; }
   display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 18px;
 }
 .brand { display: flex; align-items: center; gap: 10px; font-size: .97rem; font-weight: 760; white-space: nowrap; }
-.brand-mark { width: 27px; height: 27px; flex: none; display: grid; place-items: center; border-radius: 8px; background: var(--accent); }
-.brand-mark::after { content: ""; width: 12px; height: 10px; border: 2px solid var(--on-accent); border-radius: 3px; box-shadow: 0 3px 0 -1px var(--on-accent); }
+.brand-mark { display: block; width: 27px; height: 27px; flex: none; box-shadow: 0 0 0 1px var(--control-line); border-radius: 5px; }
 .navigation { display: flex; gap: 3px; padding: 4px; border-radius: 10px; background: var(--surface); }
 .navigation button {
   min-height: 36px; padding: .32rem .85rem; border: 0; border-radius: 7px;
@@ -258,6 +257,7 @@ ol { padding-left: 1.45rem; margin: 0 0 .75rem; max-height: 200px; overflow-y: a
 .game-card-actions { margin-top: auto; }
 .game-card-actions .button { min-height: 36px; }
 .game-card-actions .game-card-edit { --action-ink: #275e9d; }
+.game-card-actions .game-card-chat { --action-ink: var(--accent-text); }
 .game-card-actions .game-card-upload { --action-ink: #21684f; }
 .game-card-actions .rename-game { --action-ink: #80530f; }
 .game-card-actions .game-card-delete { --action-ink: #9d3450; }

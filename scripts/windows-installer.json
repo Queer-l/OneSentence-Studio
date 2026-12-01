@@ -22,7 +22,8 @@
   "win": {
     "executableName": "OneSentence-Studio",
     "target": "nsis",
-    "signAndEditExecutable": false
+    "icon": "desktop/app-icon.ico",
+    "signExecutable": false
   },
   "nsis": {
     "oneClick": false,

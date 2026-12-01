@@ -11,10 +11,14 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
+import java.util.function.Consumer;
 
 public final class GameForge {
+    public enum GenerationStage { OPTIMIZE, GENERATE, LOCAL, EXPORT }
+
     public record GeneratedGame(String templateId, String title, String htmlPath, List<String> solution) {}
 
     public static void testModel(EngineConfig config) {
@@ -54,6 +58,12 @@ public final class GameForge {
 
     public GeneratedGame generate(String prompt, String templateId, List<String> context, JsonNode previousLevel,
                                   boolean keepLevel, Path directory) {
+        return generate(prompt, templateId, context, previousLevel, keepLevel, directory, stage -> {});
+    }
+
+    public GeneratedGame generate(String prompt, String templateId, List<String> context, JsonNode previousLevel,
+                                  boolean keepLevel, Path directory, Consumer<GenerationStage> progress) {
+        long deadline = System.nanoTime() + Duration.ofMinutes(10).toNanos();
         if (prompt == null || prompt.isBlank() || prompt.length() > 500) {
             throw new GenerationException("INVALID_PROMPT", "请输入 1 至 500 字的游戏描述。");
         }
@@ -77,9 +87,20 @@ public final class GameForge {
         String defaults = custom == null ? "" : custom.definition().defaults();
         boolean tunable = descriptor.id().equals(BlankTemplate.ID)
                 && (custom == null || custom.definition().html() == null || reviseAttachedHtml);
+        String optimizedPrompt = prompt.strip();
+        if (online) {
+            progress.accept(GenerationStage.OPTIMIZE);
+            optimizedPrompt = model.optimizePrompt(optimizedPrompt, descriptor, guide, defaults, context, previousLevel != null);
+        }
+        progress.accept(online ? GenerationStage.GENERATE : GenerationStage.LOCAL);
         GenerationModel.Repair repair = null;
         for (int attempt = 0; attempt < 2; attempt++) {
-            JsonNode level = model.generate(prompt.strip(), descriptor, guide, defaults, context, previousLevel, repair, tunable);
+            Duration remaining = Duration.ofNanos(deadline - System.nanoTime());
+            if (remaining.isNegative() || remaining.isZero()) {
+                throw new GenerationException("MODEL_TIMEOUT", "生成已达到 10 分钟时限，请重试。");
+            }
+            JsonNode level = model.generate(optimizedPrompt, descriptor, guide, defaults, context, previousLevel, repair,
+                    tunable, remaining);
             var messages = entry.schema().validate(level);
             if (!messages.isEmpty()) {
                 var issues = messages.stream()
@@ -100,6 +121,7 @@ public final class GameForge {
                 throw new GenerationException("TEMPLATE_FAILURE", "模板校验关卡时发生错误。");
             }
             if (result.valid()) {
+                progress.accept(GenerationStage.EXPORT);
                 return export(entry, templateId, level, result, keepLevel, directory);
             }
             repair = new GenerationModel.Repair(level, result.issues());

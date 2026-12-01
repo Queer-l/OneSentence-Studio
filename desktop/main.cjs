@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { constants, existsSync } = require('node:fs');
 const { mkdir, mkdtemp, readdir, rm, copyFile, readFile, realpath, stat, writeFile } = require('node:fs/promises');
 const { basename, join, resolve, relative, isAbsolute } = require('node:path');
+const { createInterface } = require('node:readline');
 const os = require('node:os');
 const { createConfigStore, modelProfiles, activeProfileId, settings, profileFromInput, replaceFile } = require('./config.cjs');
 const { createGameLibrary, createGameVersions, readEditSource, coverMime, maxCoverBytes } = require('./games.cjs');
@@ -25,6 +26,8 @@ let showPreview;
 let temporaryRoot;
 let resultFilename;
 let generating = false;
+const generationTimeoutMs = 10 * 60_000;
+const generationTimeoutMessage = '生成已达到 10 分钟时限，请重试。';
 let savingTuning = false;
 let changingGames = false;
 let changingModel = false;
@@ -56,7 +59,7 @@ function modelCredentials(config) {
   return profileCredentials(modelProfiles(config).find((item) => item.id === activeProfileId(config)));
 }
 
-function runEngine(request, out, apiKey) {
+function runEngine(request, out, apiKey, timeoutMs = 70_000, reportStage) {
   return new Promise((settle) => {
     const child = spawn(java, ['-jar', engineJar, '--home', home, '--out', out], {
       windowsHide: true,
@@ -69,8 +72,8 @@ function runEngine(request, out, apiKey) {
     let diagnostics = '';
     const timer = setTimeout(() => {
       child.kill();
-      settle(failure('ENGINE_TIMEOUT', '生成超时，请重试。'));
-    }, request.action === 'generate' ? 105_000 : 70_000);
+      settle(failure('ENGINE_TIMEOUT', reportStage ? generationTimeoutMessage : '引擎操作超时，请重试。'));
+    }, timeoutMs);
     child.stdout.on('data', (chunk) => {
       length += chunk.length;
       if (length > outputLimit) {
@@ -80,8 +83,11 @@ function runEngine(request, out, apiKey) {
         output.push(chunk);
       }
     });
-    child.stderr.on('data', (chunk) => {
-      if (diagnostics.length < 4_000) diagnostics += chunk.toString('utf8').slice(0, 4_000);
+    const stderr = createInterface({ input: child.stderr, crlfDelay: Infinity });
+    stderr.on('line', (line) => {
+      const stage = reportStage && /^GAMEFORGE_PROGRESS (OPTIMIZE|GENERATE|LOCAL|EXPORT)$/.exec(line);
+      if (stage) reportStage(stage[1].toLowerCase());
+      else if (diagnostics.length < 4_000) diagnostics += (line + '\n').slice(0, 4_000 - diagnostics.length);
     });
     child.on('error', () => {
       clearTimeout(timer);
@@ -448,6 +454,7 @@ register('forge:generate', async (input) => {
     return failure('INVALID_ORIGIN', '任务来源信息有误。');
   }
   generating = true;
+  const deadline = performance.now() + generationTimeoutMs;
   resultFilename = undefined;
   function reportStage(stage) {
     if (typeof requestId === 'string' && requestId.length <= 100 && window && !window.isDestroyed()) {
@@ -462,26 +469,37 @@ register('forge:generate', async (input) => {
     const request = { action: 'generate', prompt: input.prompt, templateId: input.templateId, context, keepLevel: Boolean(origin) };
     if (revision != null) {
       if (config.modelMode !== 'online') return failure('ONLINE_MODEL_REQUIRED', '请先在「我的」启用在线模型。');
-      const source = await findGeneratedGame(revision.filename);
+      const fromLibrary = revision.library === true && request.templateId === 'blank';
+      const source = fromLibrary ? await gameLibrary.find(revision.filename) : await findGeneratedGame(revision.filename);
       if (!source) return failure('REVISION_NOT_FOUND', '找不到选中的旧版 HTML。');
       const base = await gameVersions.origin(revision.filename);
       const title = typeof revision.title === 'string' ? revision.title.slice(0, 100) : '原版本';
-      const level = await gameVersions.revision(revision.filename, source, title);
-      if (!level) return failure('INVALID_REVISION', '无法读取这个版本的游戏数据。');
-      const { htmlEdited, ...previousLevel } = level;
-      if (base && ((!htmlEdited && base.templateId !== input.templateId) || (origin && base.taskId !== origin.taskId))) {
-        return failure('INVALID_REVISION', '选中的版本与当前任务或模板不匹配。');
+      if (fromLibrary) {
+        if ((await stat(source)).size > maxRevisionBytes) {
+          return failure('REVISION_TOO_LARGE', '原版本数据超过 2 MB，无法发送给模型。');
+        }
+        const html = await readHtmlSource(source, maxRevisionBytes);
+        if (!html?.trim()) return failure('INVALID_REVISION', '无法读取这个版本的 UTF-8 HTML。');
+        request.previousLevel = { title, html: readEditSource(html, await gameVersions.level(revision.filename)).source };
+      } else {
+        const level = await gameVersions.revision(revision.filename, source, title);
+        if (!level) return failure('INVALID_REVISION', '无法读取这个版本的游戏数据。');
+        const { htmlEdited, ...previousLevel } = level;
+        if (base && ((!htmlEdited && base.templateId !== input.templateId) || (origin && base.taskId !== origin.taskId))) {
+          return failure('INVALID_REVISION', '选中的版本与当前任务或模板不匹配。');
+        }
+        request.previousLevel = htmlEdited ? previousLevel : level;
+        if (htmlEdited) request.templateId = 'blank';
       }
-      request.previousLevel = htmlEdited ? previousLevel : level;
-      if (htmlEdited) request.templateId = 'blank';
-      if (Buffer.byteLength(JSON.stringify(request), 'utf8') > 2 * 1024 * 1024) {
+      if (Buffer.byteLength(JSON.stringify(request), 'utf8') > maxRevisionBytes) {
         return failure('REVISION_TOO_LARGE', '原版本数据超过 2 MB，无法发送给模型。');
       }
     }
     await generatedGames.prepare();
     directory = await mkdtemp(join(generatedGames.directory, '.pending-'));
-    reportStage(config.modelMode === 'online' ? 'online' : 'local');
-    const result = await runEngine(request, directory, credentials.apiKey);
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return failure('ENGINE_TIMEOUT', generationTimeoutMessage);
+    const result = await runEngine(request, directory, credentials.apiKey, remaining, reportStage);
     if (!result.ok) return result;
 
     const root = await realpath(directory);
@@ -490,7 +508,6 @@ register('forge:generate', async (input) => {
     if (within !== 'game.html' || isAbsolute(within) || !(await stat(output)).isFile()) {
       return failure('ENGINE_PROTOCOL', '生成文件位置有误。');
     }
-    reportStage('save');
     const { title, templateId, solution, modelMode } = result;
     const provenance = origin ? {
       taskId: origin.taskId, taskName: origin.taskName,
@@ -498,6 +515,7 @@ register('forge:generate', async (input) => {
       version: await gameVersions.nextVersion(origin.taskId, origin.version),
       ...(revision && { baseVersion: origin.baseVersion, baseFilename: revision.filename })
     } : undefined;
+    if (performance.now() >= deadline) return failure('ENGINE_TIMEOUT', generationTimeoutMessage);
     resultFilename = basename(await generatedGames.publish(output, title, provenance && gameVersions,
       provenance, join(root, 'game.level.json')));
     return { ok: true, title, templateId, solution, modelMode, filename: resultFilename, origin: provenance, savedToLibrary: false };
@@ -514,12 +532,13 @@ async function findGeneratedGame(filename) {
 }
 
 const maxEditorBytes = 1024 * 1024;
+const maxRevisionBytes = 2 * 1024 * 1024;
 
-async function readHtmlSource(path) {
+async function readHtmlSource(path, limit = maxEditorBytes) {
   const info = await stat(path);
-  if (!info.isFile() || info.size > maxEditorBytes) return null;
+  if (!info.isFile() || info.size > limit) return null;
   const bytes = await readFile(path);
-  if (bytes.length > maxEditorBytes) return null;
+  if (bytes.length > limit) return null;
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
@@ -741,6 +760,7 @@ app.whenReady().then(async () => {
   showPreview = createPreview();
   window = new BrowserWindow({
     width: 1160, height: 800, minWidth: 760, minHeight: 660,
+    icon: join(__dirname, 'app-icon.png'),
     backgroundColor: '#f5f4f8',
     autoHideMenuBar: true,
     webPreferences: { preload: join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true }

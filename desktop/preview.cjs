@@ -62,6 +62,7 @@ function createPreview() {
     current?.window.destroy();
     const window = new BrowserWindow({
       parent, show: false, width: 1050, height: 790, minWidth: 620, minHeight: 450,
+      icon: join(__dirname, 'app-icon.png'),
       title: '试玩预览', autoHideMenuBar: true,
       webPreferences: { preload: join(__dirname, 'preview-preload.cjs'), sandbox: true, contextIsolation: true }
     });
