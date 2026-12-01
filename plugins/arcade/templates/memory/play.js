@@ -4,7 +4,7 @@ const game = {
   instructions: '依次点开两张牌，记住图案的位置并在倒计时结束前完成配对。',
   play(round) {
     const board = element('memory');
-    const symbols = ['◆', '●', '▲', '■', '✦', '☾', '✿', '♠', '♥', '⚓', '☀', '♫'].slice(0, level.pairs);
+    const symbols = level.faces.map((face) => face.trim());
     const deck = [...symbols, ...symbols];
     for (let last = deck.length - 1; last > 0; last -= 1) {
       const other = Math.floor(Math.random() * (last + 1));

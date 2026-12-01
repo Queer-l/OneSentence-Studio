@@ -82,6 +82,10 @@
               <button id="generate" class="chat-send" type="submit" aria-label="发送生成请求" disabled><span aria-hidden="true"></span></button>
             </div>
           </form>
+          <div id="generation-progress" class="chat-progress" hidden>
+            <p id="generation-stage" role="status" aria-atomic="true"></p>
+            <progress id="generation-bar" max="3" value="0" aria-label="HTML 生成阶段" aria-describedby="generation-stage"></progress>
+          </div>
         </div>
       </section>
       <template id="chat-turn">

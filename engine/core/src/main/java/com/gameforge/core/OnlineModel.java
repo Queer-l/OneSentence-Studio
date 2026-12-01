@@ -86,6 +86,7 @@ final class OnlineModel implements GenerationModel {
         return complete("""
                 按指定游戏模板生成一个可以通关的关卡。只输出符合给定 JSON Schema 的对象。
                 优先实现玩家指定的主题、目标和难度，并遵循 templateRules（如果存在）。
+                按 schema 中各字段的描述，将用户要求写入实际控制对应玩法或外观的字段。theme 用于场景描述。
                 参考 exampleLevel 的数据结构。设计从初始状态到通关的可验证路径，确认关键条件能按合法顺序达成。
                 validationIssues 提供时，在 invalidDraft（如果存在）上修复具体问题，保留符合要求的设定。
                 用 templateDefaults 补充用户未指定的设定。

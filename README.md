@@ -8,7 +8,7 @@
 
 ## Windows 安装包
 
-双击 `OneSentence-Studio-Setup-0.1.3-x64.exe`，选择安装位置，再从开始菜单打开「一句话游戏工坊」。安装包自带 Java 21 运行时。安装版的游戏、版本数据和模型设置写入应用的用户数据目录。可以从游戏库的「打开游戏目录」找到游戏与版本文件。
+在 [GitHub Releases](https://github.com/Queer-l/OneSentence-Studio/releases/latest) 下载 Windows x64 安装包。双击安装包，选择安装位置，再从开始菜单打开「一句话游戏工坊」。安装包自带 Java 21 运行时。安装版的游戏、版本数据和模型设置写入应用的用户数据目录。可以从游戏库的「打开游戏目录」找到游戏与版本文件。
 
 从源码重建安装包时，在 Windows x64 的工程根目录执行 `npm.cmd ci` 和 `npm.cmd run build:installer`。脚本构建引擎与插件，校验下载的 Java 运行时，并将安装程序写入同级 `release` 目录。
 

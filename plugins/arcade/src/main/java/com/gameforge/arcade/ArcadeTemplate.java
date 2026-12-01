@@ -8,7 +8,9 @@ import com.gameforge.spi.ValidationResult;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.List;
 
 public final class ArcadeTemplate implements GameTemplate {
@@ -29,6 +31,19 @@ public final class ArcadeTemplate implements GameTemplate {
     public ValidationResult validate(JsonNode level) {
         if (level.path("title").asText().isBlank() || level.path("theme").asText().isBlank()) {
             return ValidationResult.rejected("$", "标题和场景不能为空白字符。");
+        }
+        if (definition.path("schema").path("properties").has("faces")) {
+            var faces = level.path("faces");
+            if (faces.size() != level.path("pairs").asInt()) {
+                return ValidationResult.rejected("/faces", "卡面数量必须等于 pairs。");
+            }
+            var distinct = new HashSet<String>();
+            for (var face : faces) {
+                String display = Normalizer.normalize(face.asText().strip(), Normalizer.Form.NFC);
+                if (display.isBlank() || !distinct.add(display)) {
+                    return ValidationResult.rejected("/faces", "卡面必须非空且互不相同。");
+                }
+            }
         }
         return ValidationResult.solved(List.of());
     }

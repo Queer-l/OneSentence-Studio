@@ -91,6 +91,42 @@ test('模板封面随 JAR 导入，重新打包时可保留、替换和移除', 
   assert.equal(imported.run(read).code, 'TEMPLATE_COVER_UNAVAILABLE');
 });
 
+test('翻牌续改要求模型返回可渲染的卡面，数量不符时请求修正', async (context) => {
+  const filename = 'arcade-memory.jar';
+  const engine = fixture(context, [filename]);
+  copyFileSync(join(runtime, 'bundled-arcade', filename), join(engine.plugins, filename));
+  const previousLevel = { title: '小猫记忆翻牌', theme: '阳光猫咪咖啡馆', pairs: 6, seconds: 60 };
+  const faces = ['🐱橘猫', '🐈黑猫', '😺笑脸猫', '😸开心猫', '😻爱心猫', '😽亲亲猫'];
+  const requests = [];
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    const content = body.input[0].content[0].text;
+    requests.push(JSON.parse(content.slice(content.indexOf('\n') + 1)));
+    const level = { ...previousLevel, faces: requests.length === 1 ? faces.slice(0, 4) : faces };
+    response.end(JSON.stringify({ status: 'completed', output: [{ type: 'message',
+      content: [{ type: 'output_text', text: JSON.stringify(level) }] }] }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(() => new Promise((resolve) => server.close(resolve)));
+  writeFileSync(engine.config, JSON.stringify({
+    modelMode: 'online', modelFormat: 'responses', modelName: 'test-model', enabledPlugins: [filename],
+    modelBaseUrl: 'http://127.0.0.1:' + server.address().port + '/v1'
+  }));
+  const result = await engine.runOnline({
+    action: 'generate', templateId: 'arcade-memory', prompt: '要求卡面是小猫的图案', previousLevel, keepLevel: true
+  });
+  assert.equal(result.ok, true, result.message);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0].previousLevel, previousLevel);
+  assert.ok(requests[0].schema.required.includes('faces'));
+  assert.match(requests[1].validationIssues.find((issue) => issue.path === '/faces').message, /pairs/);
+  const html = readFileSync(engine.html, 'utf8');
+  assert.deepEqual(exportedLevel(html), { ...previousLevel, faces });
+  assert.match(html, /level\.faces\.map/);
+});
+
 function exportedLevel(html) {
   const match = html.match(/<script id="level" type="application\/octet-stream">([A-Za-z0-9+/=]+)<\/script>/);
   assert.ok(match, 'HTML 应包含可离线读取的关卡数据');

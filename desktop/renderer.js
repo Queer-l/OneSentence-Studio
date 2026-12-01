@@ -12,6 +12,15 @@ let activeTask = tasks.items.find((task) => task.id === tasks.activeId) || tasks
 let templates = [];
 let templatePackages = {};
 let busy = false;
+let generation;
+const generationStages = {
+  prepare: { value: 0, text: '正在准备生成…' },
+  online: { value: 1, text: '正在请求模型并生成 HTML…' },
+  local: { value: 1, text: '正在生成本地示例…' },
+  save: { value: 2, text: '正在保存 HTML 文件…' },
+  done: { value: 3, text: 'HTML 已生成' },
+  error: { text: 'HTML 生成失败，请查看对话中的提示。' }
+};
 let ready = false;
 let onlineModel = false;
 let templateRequest = 0;
@@ -32,6 +41,20 @@ function updateForm() {
     : base && !onlineModel ? '请在「我的」启用在线模型后发送。' : '';
   notice.hidden = !notice.textContent;
   button.setAttribute('aria-label', busy ? '正在生成' : '发送生成请求');
+  showGenerationProgress();
+}
+
+function showGenerationProgress() {
+  const panel = byId('generation-progress');
+  panel.hidden = !generation || generation.task !== activeTask;
+  if (panel.hidden) return;
+  const { value, text } = generationStages[generation.stage];
+  panel.dataset.state = generation.stage;
+  const label = byId('generation-stage');
+  if (label.textContent !== text) label.textContent = text;
+  const bar = byId('generation-bar');
+  bar.hidden = value == null;
+  if (value != null) bar.value = value;
 }
 
 function updateTemplateGuide() {
@@ -1665,6 +1688,12 @@ byId('show-tasks').addEventListener('click', (event) => {
   event.currentTarget.setAttribute('aria-expanded', String(shown));
 });
 
+window.forge.onGenerationProgress(({ requestId, stage }) => {
+  if (!busy || generation?.requestId !== requestId || !Object.hasOwn(generationStages, stage)) return;
+  generation.stage = stage;
+  showGenerationProgress();
+});
+
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
   const description = prompt.value.trim();
@@ -1689,6 +1718,8 @@ form.addEventListener('submit', async (event) => {
   task.draft = '';
   task.templateId = templateId;
   busy = true;
+  const requestId = crypto.randomUUID();
+  generation = { task, requestId, stage: 'prepare' };
   prompt.value = '';
   saveTasks();
   updateForm();
@@ -1698,11 +1729,12 @@ form.addEventListener('submit', async (event) => {
   byId('chat-messages').append(pending);
   scrollConversation();
   try {
-    turn.result = await window.forge.generate({ prompt: description, templateId, context, origin, revision });
+    turn.result = await window.forge.generate({ prompt: description, templateId, context, origin, revision, requestId });
   } catch {
     turn.result = { ok: false, message: '生成失败，请重试。' };
   } finally {
     busy = false;
+    generation.stage = turn.result.ok ? 'done' : 'error';
     if (base && task.revisionBase === base.result.filename) {
       if (turn.result.ok && !task.draft) delete task.revisionBase;
       if (!turn.result.ok && !task.draft) task.draft = description;

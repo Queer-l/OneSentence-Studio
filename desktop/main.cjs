@@ -438,7 +438,7 @@ register('forge:generate', async (input) => {
       context.some((message) => typeof message !== 'string' || message.length > 500)) {
     return failure('INVALID_CONTEXT', '对话上下文格式无效。');
   }
-  const { origin, revision } = input;
+  const { origin, revision, requestId } = input;
   if (origin && (typeof origin.taskId !== 'string' || origin.taskId.length > 100 ||
       typeof origin.taskName !== 'string' || origin.taskName.length > 100 ||
       typeof origin.templateName !== 'string' || origin.templateName.length > 100 ||
@@ -449,6 +449,11 @@ register('forge:generate', async (input) => {
   }
   generating = true;
   resultFilename = undefined;
+  function reportStage(stage) {
+    if (typeof requestId === 'string' && requestId.length <= 100 && window && !window.isDestroyed()) {
+      window.webContents.send('forge:generation-progress', { requestId, stage });
+    }
+  }
   let directory;
   try {
     const config = await configStore.read();
@@ -475,6 +480,7 @@ register('forge:generate', async (input) => {
     }
     await generatedGames.prepare();
     directory = await mkdtemp(join(generatedGames.directory, '.pending-'));
+    reportStage(config.modelMode === 'online' ? 'online' : 'local');
     const result = await runEngine(request, directory, credentials.apiKey);
     if (!result.ok) return result;
 
@@ -484,6 +490,7 @@ register('forge:generate', async (input) => {
     if (within !== 'game.html' || isAbsolute(within) || !(await stat(output)).isFile()) {
       return failure('ENGINE_PROTOCOL', '生成文件位置有误。');
     }
+    reportStage('save');
     const { title, templateId, solution, modelMode } = result;
     const provenance = origin ? {
       taskId: origin.taskId, taskName: origin.taskName,
