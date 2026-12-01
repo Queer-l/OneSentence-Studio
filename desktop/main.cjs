@@ -6,7 +6,7 @@ const { mkdir, mkdtemp, readdir, rm, copyFile, readFile, realpath, stat, writeFi
 const { basename, join, resolve, relative, isAbsolute } = require('node:path');
 const os = require('node:os');
 const { createConfigStore, modelProfiles, activeProfileId, settings, profileFromInput, replaceFile } = require('./config.cjs');
-const { createGameLibrary, createGameVersions, readEditSource } = require('./games.cjs');
+const { createGameLibrary, createGameVersions, readEditSource, coverMime, maxCoverBytes } = require('./games.cjs');
 const { createPreview } = require('./preview.cjs');
 const { readTuning, tunedHtml } = require('./tuning.cjs');
 
@@ -29,7 +29,6 @@ let savingTuning = false;
 let changingGames = false;
 let changingModel = false;
 let packagingTemplate = false;
-const maxCoverBytes = 1024 * 1024;
 
 function failure(code, message) {
   return { ok: false, code, message };
@@ -129,6 +128,28 @@ register('forge:games', async () => {
   return { ok: true, games: await Promise.all(games.map(async (game) => ({
     ...game, origin: await gameVersions.origin(game.filename)
   }))) };
+});
+
+register('forge:game-cover', async (filename) => {
+  const cover = await gameLibrary.readCover(filename);
+  return cover ? { ok: true, ...cover } : failure('GAME_COVER_UNAVAILABLE', '无法读取游戏展示图片。');
+});
+
+register('forge:save-game-cover', async (input) => {
+  if (changingGames) return failure('BUSY', '当前有游戏正在处理，请稍后上传。');
+  const { filename, cover } = input ?? {};
+  const bytes = typeof cover === 'string' && cover.length <= Math.ceil(maxCoverBytes / 3) * 4 &&
+    /^[A-Za-z0-9+/]+={0,2}$/.test(cover) ? Buffer.from(cover, 'base64') : null;
+  if (!bytes || !coverMime(bytes)) {
+    return failure('INVALID_GAME_COVER', '请选择不超过 1 MB 的 PNG、JPEG 或 WebP 图片。');
+  }
+  changingGames = true;
+  try {
+    return await gameLibrary.saveCover(filename, bytes) ? { ok: true }
+      : failure('GAME_NOT_FOUND', '找不到这个游戏，请刷新游戏库。');
+  } finally {
+    changingGames = false;
+  }
 });
 
 register('forge:save-game', async (filename) => {

@@ -127,18 +127,20 @@ const coverLoads = new Map();
 const imageUpdates = new WeakMap();
 let templateCoverObserver;
 
+function coverDataUrl(result) {
+  if (result.ok && Object.values(coverTypes).includes(result.mime)) return `data:${result.mime};base64,${result.bytes}`;
+}
+
 function templateCoverSource(item) {
   if (!item?.hasCover) return undefined;
   const name = item.plugin.name;
   if (!coverLoads.has(name)) {
-    coverLoads.set(name, window.forge.templateCover(name).then((result) => (
-      result.ok && Object.values(coverTypes).includes(result.mime) ? `data:${result.mime};base64,${result.bytes}` : undefined
-    )).catch(() => undefined));
+    coverLoads.set(name, window.forge.templateCover(name).then(coverDataUrl).catch(() => undefined));
   }
   return coverLoads.get(name);
 }
 
-async function showTemplateCover(image, source) {
+async function showCoverImage(image, source) {
   const update = {};
   imageUpdates.set(image, update);
   image.hidden = true;
@@ -162,7 +164,7 @@ function renderCatalog(plugins, customTemplates) {
       if (!isIntersecting || !target.isConnected) continue;
       observer.unobserve(target);
       const item = catalog.find((entry) => entry.key === target.dataset.templateKey);
-      showTemplateCover(target.querySelector('.template-card-image'), templateCoverSource(item));
+      showCoverImage(target.querySelector('.template-card-image'), templateCoverSource(item));
     }
   });
   const blank = templates.find((item) => item.id === 'blank');
@@ -229,7 +231,7 @@ function renderTemplateDetails() {
   for (const card of templateGrid.children) {
     card.setAttribute('aria-pressed', String(Boolean(item) && card.dataset.templateKey === selectedTemplate));
   }
-  showTemplateCover(byId('template-detail-cover'), templateCoverSource(item));
+  showCoverImage(byId('template-detail-cover'), templateCoverSource(item));
   if (!item) {
     if (templateDetails.open) templateDetails.close();
     return;
@@ -403,7 +405,7 @@ async function readTemplateHtml() {
   return null;
 }
 
-async function readTemplateCover(file) {
+async function readCoverFile(file) {
   const extension = /\.(png|jpe?g|webp)$/i.exec(file.name)?.[1].toLowerCase();
   const mime = coverTypes[extension];
   if (!mime || !file.size || file.size > 1024 * 1024) {
@@ -424,7 +426,7 @@ async function readTemplateCover(file) {
 }
 
 function refreshTemplateCoverPreview() {
-  showTemplateCover(templateCoverPreview, chosenTemplateCover?.url ??
+  showCoverImage(templateCoverPreview, chosenTemplateCover?.url ??
     (keepTemplateCover ? templateCoverSource(editingTemplate) : undefined));
 }
 
@@ -460,7 +462,7 @@ templateCover.addEventListener('change', async () => {
   setTemplateCreatorBusy(true);
   feedback('template-creator-status', '');
   try {
-    if (templateCover.files.length) chosenTemplateCover = await readTemplateCover(templateCover.files[0]);
+    if (templateCover.files.length) chosenTemplateCover = await readCoverFile(templateCover.files[0]);
   } catch (error) {
     templateCover.value = '';
     feedback('template-creator-status', error.message, true);
@@ -794,6 +796,8 @@ function showGameName(card, name) {
   card.querySelector('.rename-game').setAttribute('aria-label', '重命名 ' + name);
   card.querySelector('.game-card-edit')?.setAttribute('aria-label', '编辑 HTML ' + name);
   card.querySelector('.game-card-delete')?.setAttribute('aria-label', '删除 ' + name);
+  const upload = card.querySelector('.game-card-upload');
+  upload?.setAttribute('aria-label', upload.textContent + ' · ' + name);
 }
 
 function previewRequest(card, filename) {
@@ -888,6 +892,7 @@ async function refreshGames() {
     const cards = games.map((game) => {
       const card = byId('game-card').content.firstElementChild.cloneNode(true);
       card.querySelector('.game-card-name').title = game.filename;
+      bindGameCover(card, game);
       bindGameName(card, game.filename, game.title);
       const date = card.querySelector('time');
       date.dateTime = new Date(game.modifiedAt).toISOString();
@@ -940,6 +945,43 @@ async function refreshGames() {
       workbenchFiles.removeAttribute('aria-busy');
     }
   }
+}
+
+function bindGameCover(card, { filename, hasCover }) {
+  const image = card.querySelector('.game-card-image');
+  const upload = card.querySelector('.game-card-upload');
+  const picker = card.querySelector('.game-card-cover-file');
+  if (hasCover) {
+    upload.textContent = '更换展示图片';
+    showCoverImage(image, window.forge.gameCover(filename).then(coverDataUrl).catch(() => undefined));
+  }
+  upload.addEventListener('click', () => picker.click());
+  picker.addEventListener('change', async () => {
+    const file = picker.files[0];
+    picker.value = '';
+    if (!file || upload.disabled) return;
+    upload.disabled = true;
+    feedback('games-status', '');
+    try {
+      const { bytes } = await readCoverFile(file);
+      const result = await window.forge.saveGameCover({ filename, cover: bytes });
+      if (!result.ok) {
+        feedback('games-status', result.message, true);
+        return;
+      }
+      if (await refreshGames()) {
+        feedback('games-status', '展示图片已保存。');
+        if (!byId('page-games').hidden && document.activeElement === document.body) {
+          const updated = Array.from(gamesGrid.children).find((entry) => entry.dataset.gameFilename === filename);
+          updated?.querySelector('.game-card-upload').focus();
+        }
+      }
+    } catch (error) {
+      feedback('games-status', error.message || '无法上传展示图片，请重试。', true);
+    } finally {
+      upload.disabled = false;
+    }
+  });
 }
 
 async function runLibraryAction(action, status = 'games-status') {

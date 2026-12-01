@@ -266,14 +266,18 @@ mvn -f plugins/grid-maze/pom.xml package</code></pre>
       <p id="games-status" class="hint feedback" role="status"></p>
       <template id="game-card">
         <article class="game-card" role="listitem">
-          <div class="game-card-cover" aria-hidden="true"><span class="game-card-icon"></span></div>
+          <div class="game-card-cover" aria-hidden="true">
+            <span class="game-card-icon"></span><img class="game-card-image" alt="" hidden>
+          </div>
           <div class="game-card-body">
             <h2 class="game-card-name"></h2>
             <time class="hint game-card-date"></time>
             <p class="hint game-card-origin"></p>
             <div class="game-card-actions">
-              <button type="button" class="button secondary game-card-play">试玩</button>
+              <button type="button" class="button primary game-card-play">试玩</button>
               <button type="button" class="button secondary game-card-edit">编辑 HTML</button>
+              <button type="button" class="button secondary game-card-upload" aria-haspopup="dialog">上传展示图片</button>
+              <input class="game-card-cover-file" type="file" accept=".png,.jpg,.jpeg,.webp" hidden>
               <button type="button" class="button secondary rename-game" aria-haspopup="dialog">重命名</button>
               <button type="button" class="button secondary game-card-delete" aria-haspopup="dialog">删除</button>
               <button type="button" class="button secondary game-card-task" hidden>查看来源任务</button>

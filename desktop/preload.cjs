@@ -3,6 +3,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('forge', {
   templates: () => ipcRenderer.invoke('forge:list'),
   games: () => ipcRenderer.invoke('forge:games'),
+  gameCover: (filename) => ipcRenderer.invoke('forge:game-cover', filename),
+  saveGameCover: (request) => ipcRenderer.invoke('forge:save-game-cover', request),
   openGames: () => ipcRenderer.invoke('forge:open-games'),
   playGame: (request) => ipcRenderer.invoke('forge:play-game', request),
   saveGame: (filename) => ipcRenderer.invoke('forge:save-game', filename),

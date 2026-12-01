@@ -1,4 +1,4 @@
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { replaceFile } = require('./config.cjs');
@@ -6,6 +6,7 @@ const { replaceFile } = require('./config.cjs');
 const htmlFile = /\.html?$/i;
 const generatedSuffix = /--[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const maximumRevision = 2 * 1024 * 1024;
+const maxCoverBytes = 1024 * 1024;
 const sandboxFrame = /<body><iframe title="[^"]*" sandbox="allow-scripts" srcdoc="([^"]*)"><\/iframe><\/body>/;
 const htmlEntities = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"' };
 
@@ -33,6 +34,15 @@ function escapeHtml(source) {
 
 function validFilename(filename) {
   return typeof filename === 'string' && !/[/\\:\x00]/.test(filename) && htmlFile.test(filename);
+}
+
+function coverMime(bytes) {
+  if (!bytes.length || bytes.length > maxCoverBytes) return null;
+  const header = bytes.subarray(0, 12).toString('hex');
+  if (header.startsWith('89504e470d0a1a0a')) return 'image/png';
+  if (header.startsWith('ffd8ff')) return 'image/jpeg';
+  if (header.length === 24 && header.startsWith('52494646') && header.endsWith('57454250')) return 'image/webp';
+  return null;
 }
 
 async function readJson(path) {
@@ -147,6 +157,12 @@ async function regularFile(path) {
 }
 
 function createGameLibrary(directory) {
+  const covers = join(directory, '.covers');
+
+  function coverPath(filename) {
+    return join(covers, createHash('sha256').update(filename).digest('hex'));
+  }
+
   async function prepare() {
     await mkdir(directory, { recursive: true });
   }
@@ -174,7 +190,7 @@ function createGameLibrary(directory) {
         const info = await regularFile(join(directory, filename));
         if (!info) return null;
         const title = filename.replace(htmlFile, '').replace(generatedSuffix, '') || filename;
-        return { filename, title, modifiedAt: info.mtimeMs };
+        return { filename, title, modifiedAt: info.mtimeMs, hasCover: Boolean(await regularFile(coverPath(filename))) };
       }));
     return games.filter(Boolean)
       .sort((left, right) => right.modifiedAt - left.modifiedAt || left.filename.localeCompare(right.filename));
@@ -184,6 +200,29 @@ function createGameLibrary(directory) {
     if (!validFilename(filename)) return null;
     const path = join(directory, filename);
     return await regularFile(path) ? path : null;
+  }
+
+  async function readCover(filename) {
+    if (!await find(filename)) return null;
+    const path = coverPath(filename);
+    const info = await regularFile(path);
+    if (!info || info.size > maxCoverBytes) return null;
+    const bytes = await readFile(path);
+    const mime = coverMime(bytes);
+    return mime ? { mime, bytes: bytes.toString('base64') } : null;
+  }
+
+  async function saveCover(filename, bytes) {
+    if (!await find(filename)) return false;
+    await mkdir(covers, { recursive: true });
+    const temporary = join(covers, '.pending-' + randomUUID());
+    try {
+      await writeFile(temporary, bytes, { flag: 'wx' });
+      await replaceFile(temporary, coverPath(filename));
+    } finally {
+      await rm(temporary, { force: true });
+    }
+    return true;
   }
 
   async function saveDraft(drafts, filename) {
@@ -199,7 +238,7 @@ function createGameLibrary(directory) {
     }
   }
 
-  return { directory, prepare, publish, list, find, saveDraft };
+  return { directory, prepare, publish, list, find, saveDraft, readCover, saveCover };
 }
 
-module.exports = { createGameLibrary, createGameVersions, readEditSource };
+module.exports = { createGameLibrary, createGameVersions, readEditSource, coverMime, maxCoverBytes };
