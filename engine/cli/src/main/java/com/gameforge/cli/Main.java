@@ -115,7 +115,7 @@ public final class Main {
                             previousLevel, request.path("keepLevel").asBoolean(false), output,
                             stage -> System.err.println("GAMEFORGE_PROGRESS " + stage.name()));
                     ObjectNode value = JSON.valueToTree(result);
-                    value.put("ok", true).put("modelMode", config.modelMode());
+                    value.put("ok", true).put("modelMode", config.modelMode()).put("needsHtml", !result.chat());
                     yield value;
                 }
                 default -> throw new GenerationException("INVALID_REQUEST", "未知操作。");
@@ -146,6 +146,10 @@ public final class Main {
                 if (custom.html() != null) item.put("htmlName", custom.html().name());
             }
         }
+        templates.addObject().put("id", "chat").put("name", "对话模式")
+                .put("description", "与模型自由对话。模型会判断本次输入是否需要生成游戏：需要时生成 HTML，否则只回复对话。")
+                .put("examplePrompt", "你好，请介绍你能做什么。")
+                .put("chat", true).put("onlineOnly", true);
         result.set("warnings", JSON.valueToTree(registry.warnings()));
         result.set("packages", JSON.valueToTree(TemplatePluginPackage.list(plugins)));
         return result;

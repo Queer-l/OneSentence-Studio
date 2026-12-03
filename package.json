@@ -11,7 +11,7 @@
     "build:engine": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-engine.ps1",
     "build:installer": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer.ps1",
     "test": "node --test tests/engine.test.cjs",
-    "check": "node --check desktop/main.cjs && node --check desktop/config.cjs && node --check desktop/games.cjs && node --check desktop/preload.cjs && node --check desktop/theme.js && node --check desktop/renderer.js && node --check desktop/preview.cjs && node --check desktop/preview-preload.cjs && node --check desktop/preview.js && node --check desktop/tuning.cjs && npm run build:editor"
+    "check": "node --check desktop/main.cjs && node --check desktop/config.cjs && node --check desktop/games.cjs && node --check desktop/logs.cjs && node --check desktop/preload.cjs && node --check desktop/theme.js && node --check desktop/renderer.js && node --check desktop/preview.cjs && node --check desktop/preview-preload.cjs && node --check desktop/preview.js && node --check desktop/tuning.cjs && npm run build:editor"
   },
   "devDependencies": {
     "@lezer/css": "^1.3.3",

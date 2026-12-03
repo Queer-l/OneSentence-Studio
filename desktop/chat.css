@@ -190,6 +190,8 @@ body:has(:is(.chat-workspace, .workbench, .list-page):not([hidden])) {
 .chat-generation-steps { display: grid; gap: 4px; margin: 0; padding-inline-start: 1.5em; }
 .chat-generation-steps [aria-current="step"] { color: var(--accent); font-weight: 600; }
 .chat-generation-time { margin: 0; font-variant-numeric: tabular-nums; }
+.chat-generation-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.chat-cancel-generation { min-height: 30px; padding: .28rem .55rem; font-size: .77rem; color: var(--error-ink); }
 .chat-reply .chat-model-progress { color: var(--accent-text); font-size: .82rem; }
 .revision-source {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 10px;

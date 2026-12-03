@@ -24,10 +24,7 @@
         <button id="tab-workbench" type="button" role="tab" aria-controls="page-workbench" aria-selected="false" tabindex="-1">工作台</button>
         <button id="tab-settings" type="button" role="tab" aria-controls="page-settings" aria-selected="false" tabindex="-1">我的</button>
       </nav>
-      <div class="topbar-status">
-        <span id="mode" class="mode" role="status">正在连接生成引擎</span>
-        <button id="cancel-generation" class="button secondary" type="button" hidden>取消生成</button>
-      </div>
+      <span id="mode" class="mode" role="status">正在连接生成引擎</span>
     </div>
   </header>
 
@@ -96,10 +93,14 @@
             <span class="chat-reply-icon" aria-hidden="true">✦</span>
             <div class="chat-reply-body">
               <p class="chat-reply-summary"></p>
+              <p class="chat-reply-text" hidden></p>
               <div class="chat-progress" hidden>
                 <ol class="chat-generation-steps" aria-label="生成步骤"></ol>
                 <p class="chat-model-progress" role="status" hidden></p>
-                <p class="chat-generation-time"></p>
+                <div class="chat-generation-footer">
+                  <p class="chat-generation-time"></p>
+                  <button class="button secondary chat-cancel-generation" type="button" hidden>取消生成</button>
+                </div>
               </div>
               <ul class="chat-issues" hidden></ul>
               <article class="chat-result" hidden>
@@ -448,6 +449,13 @@ mvn -f plugins/grid-maze/pom.xml package</code></pre>
           <p id="profiles-empty" class="hint">正在读取配置…</p>
           <p id="profile-status" class="hint feedback" role="status"></p>
         </section>
+        <section class="panel appearance-panel" aria-labelledby="logs-title">
+          <div>
+            <h2 id="logs-title">运行日志</h2>
+            <p class="hint">查看模型请求、响应状态和生成错误。</p>
+          </div>
+          <button id="view-logs" class="button secondary" type="button" aria-haspopup="dialog" aria-controls="log-dialog">查看日志</button>
+        </section>
       </div>
       <template id="model-profile-slot">
         <article class="profile-slot" role="listitem">
@@ -471,6 +479,20 @@ mvn -f plugins/grid-maze/pom.xml package</code></pre>
     <button id="task-menu-rename" type="button" role="menuitem" tabindex="-1">重命名</button>
     <button id="task-menu-delete" type="button" role="menuitem" tabindex="-1">删除</button>
   </div>
+  <dialog id="log-dialog" class="modal log-dialog" aria-labelledby="log-title">
+    <div class="modal-content">
+      <header class="template-guide-header">
+        <h2 id="log-title">运行日志</h2>
+        <form method="dialog"><button class="button secondary" type="submit" autofocus>关闭</button></form>
+      </header>
+      <div class="log-toolbar page-actions">
+        <button id="refresh-log" class="button secondary" type="button">刷新</button>
+        <button id="open-log-directory" class="button secondary" type="button">打开日志目录</button>
+      </div>
+      <p id="log-status" class="hint feedback" role="status"></p>
+      <pre id="log-content" class="log-content" aria-label="日志内容" tabindex="0" hidden></pre>
+    </div>
+  </dialog>
   <dialog id="discard-html-dialog" class="modal name-modal" aria-labelledby="discard-html-title">
     <form class="modal-content" method="dialog">
       <h2 id="discard-html-title">放弃未保存的修改？</h2>

@@ -7,14 +7,12 @@ const freePromptHint = prompt.placeholder;
 const template = byId('template');
 const button = byId('generate');
 const modeIndicator = byId('mode');
-const cancelGenerationButton = byId('cancel-generation');
 const tasks = restoreTasks();
 let activeTask = tasks.items.find((task) => task.id === tasks.activeId) || tasks.items[0];
 let templates = [];
 let templatePackages = {};
-let busy = false;
-let generation;
-const generationStages = ['优化提示词', '生成游戏', '创建 HTML 文件'];
+const generations = new Map();
+const generationStages = ['优化提示词并判断', '生成游戏', '创建 HTML 文件'];
 const generationStageIndex = { optimize: 0, generate: 1, local: 1, export: 2 };
 const modelProgressLabels = {
   model_request: '正在请求模型，等待响应…',
@@ -31,20 +29,30 @@ let selectedTemplate = null;
 let settingsReady = false;
 let settingsBusy = false;
 
+function taskBusy(task) {
+  return Boolean(task) && [...generations.values()].some((item) => item.task.id === task.id);
+}
+
+function generationFor(turn) {
+  return turn?.generation?.requestId ? generations.get(turn.generation.requestId) : undefined;
+}
+
 function updateForm() {
   const base = revisionBase(activeTask);
+  const selectedTemplate = base?.result.htmlEdited ? 'blank' : base?.templateId || template.value || 'blank';
   const missingTemplate = base && !base.result.htmlEdited && base.templateId !== 'blank' &&
     !templates.some((item) => item.id === base.templateId);
+  const chatUnavailable = selectedTemplate === 'chat' && !onlineModel;
+  const running = taskBusy(activeTask);
   byId('count').textContent = prompt.value.length + ' / 500';
-  button.disabled = !activeTask || busy || !ready || !prompt.value.trim() || Boolean(base && (!onlineModel || missingTemplate));
+  button.disabled = !activeTask || running || !ready || !prompt.value.trim() || chatUnavailable ||
+    Boolean(base && (!onlineModel || missingTemplate));
   const notice = byId('revision-notice');
   notice.textContent = missingTemplate ? '请先启用原版本使用的模板。'
+    : chatUnavailable ? '请在「我的」启用在线模型后使用对话模式。'
     : base && !onlineModel ? '请在「我的」启用在线模型后发送。' : '';
   notice.hidden = !notice.textContent;
-  button.setAttribute('aria-label', busy ? '正在生成' : '发送生成请求');
-  cancelGenerationButton.hidden = !generation;
-  cancelGenerationButton.disabled = Boolean(generation?.cancelling);
-  cancelGenerationButton.textContent = generation?.cancelling ? '正在取消…' : '取消生成';
+  button.setAttribute('aria-label', running ? '正在生成' : '发送生成请求');
 }
 
 function showGenerationProgress(panel, turn) {
@@ -53,7 +61,9 @@ function showGenerationProgress(panel, turn) {
   if (!status) return;
   const steps = panel.querySelector('.chat-generation-steps');
   steps.setAttribute('aria-live', turn.result ? 'off' : 'polite');
-  steps.replaceChildren(...generationStages.map((label, index) => {
+  const chatOnly = turn.result?.ok && turn.result.needsHtml === false;
+  const labels = chatOnly ? ['判断结果：普通对话'] : generationStages;
+  steps.replaceChildren(...labels.map((label, index) => {
     const step = document.createElement('li');
     let state = '等待';
     if (index === 0 && status.local) state = '已跳过';
@@ -68,12 +78,16 @@ function showGenerationProgress(panel, turn) {
 }
 
 function showGenerationTime(panel, turn) {
-  const elapsed = turn.generation.elapsedMs ?? performance.now() - generation.startedAt;
+  const current = turn.result ? undefined : generationFor(turn);
+  const elapsed = turn.generation.elapsedMs ?? (current ? performance.now() - current.startedAt : 0);
   const seconds = Math.floor(elapsed / 1000);
   const label = panel.querySelector('.chat-generation-time');
   label.textContent = (turn.result ? '总耗时 ' : '已用时 ') + Math.floor(seconds / 60) + ' 分 ' + (seconds % 60) + ' 秒';
   const modelLabel = panel.querySelector('.chat-model-progress');
-  const current = turn.result || generation?.turn !== turn ? undefined : generation;
+  const cancel = panel.querySelector('.chat-cancel-generation');
+  cancel.hidden = !current;
+  cancel.disabled = Boolean(current?.cancelling);
+  cancel.textContent = current?.cancelling ? '正在取消…' : '取消生成';
   let modelText = current?.cancelling ? '正在取消生成…' : modelProgressLabels[current?.modelStatus];
   if (!current?.cancelling && current?.modelStatus === 'model_output' &&
       performance.now() - current.lastOutput >= modelOutputIdleMs) {
@@ -84,8 +98,13 @@ function showGenerationTime(panel, turn) {
 }
 
 function updateTemplateGuide() {
-  const current = templates.find((item) => item.id === template.value && item.id !== 'blank');
+  const selected = templates.find((item) => item.id === template.value);
+  const current = selected && !selected.chat && selected.id !== 'blank' ? selected : undefined;
   byId('template-info').hidden = !current;
+  if (selected?.chat) {
+    prompt.placeholder = '和模型聊聊，或描述你想制作的游戏…';
+    return;
+  }
   if (!current) {
     prompt.placeholder = freePromptHint;
     return;
@@ -136,7 +155,12 @@ async function loadTemplates() {
     template.options.length = 1;
     byId('samples').replaceChildren();
     for (const item of templates) {
-      if (item.id !== 'blank') template.add(new Option(item.name, item.id));
+      if (item.id !== 'blank') {
+        const option = new Option(item.name, item.id);
+        option.disabled = Boolean(item.onlineOnly && offline);
+        template.add(option);
+      }
+      if (item.onlineOnly && offline) continue;
       const sample = document.createElement('button');
       sample.type = 'button';
       sample.textContent = item.id === 'blank' ? '点星星' : item.name;
@@ -168,6 +192,11 @@ const builtinCard = {
   key: 'builtin:escape', name: '点击解谜', status: '始终可用', artwork: 'escape',
   templateId: 'escape',
   description: '点击场景物件、拾取道具，满足条件后通关。'
+};
+const chatCard = {
+  key: 'builtin:chat', name: '对话模式', status: '在线模型可用', artwork: 'plugin',
+  templateId: 'chat',
+  description: '与模型自由对话。模型会判断本次输入是否需要生成游戏：需要时生成 HTML，否则只回复对话。'
 };
 const bundledMaze = {
   name: '网格迷宫', description: '用方向键移动，避开墙壁，拾取钥匙后抵达出口。'
@@ -224,10 +253,12 @@ function renderCatalog(plugins, customTemplates) {
     }
   });
   const blank = templates.find((item) => item.id === 'blank');
+  const chat = templates.find((item) => item.id === 'chat');
+  const chatBuiltin = chat ? [{ ...chatCard, status: onlineModel ? '在线模型可用' : '需要在线模型' }] : [];
   const builtins = blank ? [{
     key: 'builtin:blank', templateId: blank.id, name: blank.name,
     description: blank.description, status: '始终可用'
-  }, builtinCard] : [builtinCard];
+  }, builtinCard, ...chatBuiltin] : [builtinCard, ...chatBuiltin];
   catalog = [...builtins, ...plugins.map((plugin) => {
     const loaded = ready && templates.find((item) => item.pluginFile === plugin.name);
     const maze = plugin.name === 'grid-maze.jar' || loaded?.id === 'grid-maze';
@@ -306,7 +337,8 @@ function renderTemplateDetails() {
   byId('template-detail-file').textContent = plugin?.name || '';
   byId('template-detail-html-row').hidden = !item.htmlName;
   byId('template-detail-html').textContent = item.htmlName || '';
-  useTemplate.disabled = pluginBusy || busy || !ready || !templates.some((entry) => entry.id === item.templateId);
+  useTemplate.disabled = pluginBusy || taskBusy(activeTask) || !ready ||
+    !templates.some((entry) => entry.id === item.templateId && (!entry.onlineOnly || onlineModel));
   toggleTemplate.hidden = !plugin;
   toggleTemplate.disabled = pluginBusy || !plugin || (!plugin.installed && !plugin.enabled);
   toggleTemplate.textContent = plugin?.enabled ? '停用插件' : '启用插件';
@@ -678,6 +710,42 @@ function renderSettings(result, scrollToSaved = false) {
   profileList.scrollTop = scrollToSaved ? profileList.scrollHeight : listScroll;
 }
 
+const logDialog = byId('log-dialog');
+const logContent = byId('log-content');
+const refreshLogButton = byId('refresh-log');
+
+async function loadLog() {
+  refreshLogButton.disabled = true;
+  feedback('log-status', '正在读取日志…');
+  try {
+    const result = await window.forge.readLog();
+    if (!result.ok) throw new Error(result.message);
+    logContent.textContent = result.text;
+    logContent.hidden = !result.text;
+    logContent.scrollTop = logContent.scrollHeight;
+    feedback('log-status', !result.text ? '暂无日志。' : result.filename + (result.truncated ? ' · 显示最近的记录' : ''));
+  } catch {
+    logContent.hidden = true;
+    feedback('log-status', '无法读取日志。', true);
+  } finally {
+    refreshLogButton.disabled = false;
+  }
+}
+
+byId('view-logs').addEventListener('click', () => {
+  logDialog.showModal();
+  if (!refreshLogButton.disabled) loadLog();
+});
+refreshLogButton.addEventListener('click', loadLog);
+byId('open-log-directory').addEventListener('click', async () => {
+  try {
+    const result = await window.forge.openLogs();
+    if (!result.ok) feedback('log-status', result.message, true);
+  } catch {
+    feedback('log-status', '无法打开日志目录。', true);
+  }
+});
+
 async function loadSettings() {
   if (settingsReady || settingsBusy) return;
   settingsBusy = true;
@@ -988,7 +1056,7 @@ async function refreshGames() {
     for (const task of tasks.items) {
       let version = 0;
       for (const turn of task.turns) {
-        if (!turn.result?.ok) continue;
+        if (!turn.result?.ok || !turn.result.filename) continue;
         const { filename, deleted } = turn.result;
         version += 1;
         if (turn.htmlAction !== 'library') savedOrigins.set(filename, gameOrigin(task, turn, version));
@@ -1262,7 +1330,7 @@ function showRevision() {
   if (!base) return;
   let version = 0;
   for (const turn of activeTask.turns) {
-    if (turn.result?.ok) version += 1;
+    if (turn.result?.ok && turn.result.filename) version += 1;
     if (turn === base) break;
   }
   byId('revision-label').textContent = '基于 V' + gameOrigin(activeTask, base, version).version + ' 修改 · ' +
@@ -1276,8 +1344,9 @@ function renderTaskList() {
     item.className = 'chat-task';
     item.id = 'chat-task-' + task.id;
     item.setAttribute('aria-haspopup', 'menu');
+    const running = taskBusy(task);
     const title = taskTitle(task);
-    item.textContent = title;
+    item.textContent = running ? title + ' · 生成中' : title;
     item.title = title;
     if (task === activeTask) item.setAttribute('aria-current', 'true');
     item.addEventListener('click', () => {
@@ -1345,7 +1414,7 @@ function renderConversation() {
   let version = 0;
   byId('chat-welcome').hidden = turns.length > 0;
   byId('chat-messages').replaceChildren(...turns.map((turn) => {
-    if (turn.result?.ok) version += 1;
+    if (turn.result?.ok && turn.result.filename) version += 1;
     return renderTurn(turn, activeTask, version);
   }));
   scrollConversation();
@@ -1359,8 +1428,12 @@ function renderTurn(turn, task, version) {
   const progress = node.querySelector('.chat-progress');
   showGenerationProgress(progress, turn);
   if (!result) {
-    if (generation?.turn === turn) generation.panel = progress;
-    summary.textContent = '正在生成游戏…';
+    const current = generationFor(turn);
+    if (current) {
+      current.panel = progress;
+      progress.querySelector('.chat-cancel-generation').addEventListener('click', () => cancelGeneration(current));
+    }
+    summary.textContent = turn.templateId === 'chat' ? '正在与模型对话…' : '正在生成游戏…';
     summary.classList.add('chat-pending');
     return node;
   }
@@ -1376,12 +1449,21 @@ function renderTurn(turn, task, version) {
     issues.hidden = !issues.childElementCount;
     return node;
   }
+  const reply = node.querySelector('.chat-reply-text');
+  reply.textContent = typeof result.reply === 'string' ? result.reply.trim() : '';
+  reply.hidden = !reply.textContent;
+  if (result.chat || result.needsHtml === false) {
+    summary.textContent = '';
+    summary.hidden = true;
+    return node;
+  }
+  summary.hidden = false;
   summary.textContent = turn.htmlAction === 'library' ? '已选用游戏库中的 HTML。'
     : turn.htmlAction === 'import' ? 'HTML 已导入任务。'
     : turn.htmlAction === 'overwrite' ? 'HTML 已覆盖保存。'
     : turn.htmlAction === 'edit' ? 'HTML 已保存为新版本。'
     : turn.tuned ? '调参版本已保存到游戏库。'
-    : result.modelMode === 'mock' ? '本地示例已生成。' : '游戏已生成。';
+    : result.modelMode === 'mock' ? '本地示例已生成。' : '已生成 HTML 游戏。';
   const card = node.querySelector('.chat-result');
   card.hidden = false;
   bindGameName(card, result.filename, result.title);
@@ -1638,7 +1720,7 @@ htmlEditor.addEventListener('submit', async (event) => {
   const task = existingTask ?? (library ? null : newTask(title, 'blank'));
   const origin = task && {
     taskId: task.id, taskName: taskTitle(task), baseVersion,
-    version: Math.max(task.turns.filter((turn) => turn.result?.ok).length, baseVersion ?? 0) + 1
+    version: Math.max(task.turns.filter((turn) => turn.result?.ok && turn.result.filename).length, baseVersion ?? 0) + 1
   };
   saveHtmlEdit.disabled = true;
   overwriteHtmlEdit.disabled = true;
@@ -1802,47 +1884,50 @@ byId('show-tasks').addEventListener('click', (event) => {
 });
 
 window.forge.onGenerationProgress(({ requestId, stage }) => {
-  if (generation?.requestId !== requestId || generation.cancelling) return;
-  const { turn, panel } = generation;
+  const current = generations.get(requestId);
+  if (!current || current.cancelling) return;
+  const { turn, panel, task } = current;
   if (Object.hasOwn(modelProgressLabels, stage)) {
-    generation.modelStatus = stage;
-    if (stage === 'model_output') generation.lastOutput = performance.now();
-    showGenerationTime(panel, turn);
+    current.modelStatus = stage;
+    if (stage === 'model_output') current.lastOutput = performance.now();
+    if (panel?.isConnected && task === activeTask) showGenerationTime(panel, turn);
     return;
   }
   if (!Object.hasOwn(generationStageIndex, stage)) return;
-  generation.modelStatus = undefined;
+  current.modelStatus = undefined;
   turn.generation.stage = generationStageIndex[stage];
   if (stage === 'local') turn.generation.local = true;
-  showGenerationProgress(panel, turn);
+  if (panel?.isConnected && task === activeTask) showGenerationProgress(panel, turn);
 });
 
-cancelGenerationButton.addEventListener('click', async () => {
-  const current = generation;
-  if (!current || current.cancelling) return;
+async function cancelGeneration(current) {
+  if (!current || current.cancelling || generations.get(current.requestId) !== current) return;
   current.cancelling = true;
-  updateForm();
-  showGenerationTime(current.panel, current.turn);
+  if (current.panel?.isConnected) showGenerationTime(current.panel, current.turn);
   try {
     const result = await window.forge.cancelGeneration(current.requestId);
     if (result.ok && result.cancelled) return;
   } catch {}
-  if (current !== generation) return;
+  if (generations.get(current.requestId) !== current) return;
   current.cancelling = false;
-  updateForm();
-  showGenerationTime(current.panel, current.turn);
-});
+  if (current.panel?.isConnected) showGenerationTime(current.panel, current.turn);
+}
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
   const description = prompt.value.trim();
-  if (button.disabled || !description) return;
   const task = activeTask;
+  if (button.disabled || !description || !task || taskBusy(task)) return;
   const base = revisionBase(task);
   const templateId = base?.result.htmlEdited ? 'blank' : base?.templateId || template.value || 'blank';
-  const completed = task.turns.filter((turn) => turn.result?.ok);
-  const context = base ? [] : completed.filter((turn) => !turn.tuned && !turn.htmlAction && turn.templateId === templateId)
-    .slice(-4).map((turn) => turn.prompt);
+  const completed = task.turns.filter((turn) => turn.result?.ok && turn.result.filename);
+  const history = task.turns.filter((turn) =>
+    turn.result?.ok && !turn.tuned && !turn.htmlAction && turn.templateId === templateId);
+  const context = history.flatMap((turn) =>
+    typeof turn.result.reply === 'string' && turn.result.reply
+      ? ['用户：' + turn.prompt, '助手：' + turn.result.reply]
+      : [turn.prompt])
+    .slice(-4).map((message) => message.slice(0, 500));
   const turn = {
     prompt: description,
     templateId,
@@ -1861,10 +1946,10 @@ form.addEventListener('submit', async (event) => {
   task.turns.push(turn);
   task.draft = '';
   task.templateId = templateId;
-  busy = true;
   const requestId = crypto.randomUUID();
-  turn.generation = { stage: -1 };
-  generation = { turn, requestId, startedAt: performance.now() };
+  turn.generation = { stage: -1, requestId };
+  const current = { requestId, task, turn, startedAt: performance.now() };
+  generations.set(requestId, current);
   prompt.value = '';
   saveTasks();
   updateForm();
@@ -1872,23 +1957,25 @@ form.addEventListener('submit', async (event) => {
   byId('chat-welcome').hidden = true;
   const pending = renderTurn(turn, task, origin.version);
   byId('chat-messages').append(pending);
-  const timer = setInterval(() => showGenerationTime(generation.panel, turn), 1000);
+  const timer = setInterval(() => {
+    if (current.panel?.isConnected) showGenerationTime(current.panel, turn);
+  }, 1000);
   scrollConversation();
   try {
     turn.result = await window.forge.generate({ prompt: description, templateId, context, origin, revision, requestId });
   } catch {
     turn.result = { ok: false, message: '生成失败，请重试。' };
   } finally {
-    busy = false;
     clearInterval(timer);
-    turn.generation.elapsedMs = performance.now() - generation.startedAt;
-    generation = undefined;
+    turn.generation.elapsedMs = performance.now() - current.startedAt;
+    generations.delete(requestId);
     if (turn.result.code === 'GENERATION_CANCELLED' && !task.draft) task.draft = description;
     if (base && task.revisionBase === base.result.filename) {
-      if (turn.result.ok && !task.draft) delete task.revisionBase;
+      if (turn.result.ok && turn.result.filename && !task.draft) delete task.revisionBase;
       if (!turn.result.ok && !task.draft) task.draft = description;
     }
     saveTasks();
+    renderTaskList();
     if (task === activeTask) {
       showTaskComposer();
       if (pending.isConnected) pending.replaceWith(renderTurn(turn, task, origin.version));

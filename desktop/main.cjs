@@ -9,6 +9,7 @@ const os = require('node:os');
 const { createConfigStore, modelProfiles, activeProfileId, settings, profileFromInput, replaceFile } = require('./config.cjs');
 const { createGameLibrary, createGameVersions, readEditSource, coverMime, maxCoverBytes } = require('./games.cjs');
 const { createPreview } = require('./preview.cjs');
+const { createLog } = require('./logs.cjs');
 const { readTuning, tunedHtml } = require('./tuning.cjs');
 
 const bundledRuntime = app.isPackaged ? join(process.resourcesPath, 'gameforge') : null;
@@ -18,6 +19,7 @@ const home = resolve(process.env.GAMEFORGE_HOME || join(dataRoot, 'runtime'));
 const engineJar = join(installed && !process.env.GAMEFORGE_HOME ? bundledRuntime : home, 'gameforge.jar');
 const java = process.env.GAMEFORGE_JAVA || (installed ? join(bundledRuntime, 'java', 'bin', 'java.exe') : 'java');
 const configStore = createConfigStore(home);
+const log = createLog(join(home, 'logs'));
 const gameLibrary = createGameLibrary(resolve(process.env.GAMEFORGE_GAMES_DIR || join(dataRoot, 'games')));
 const generatedGames = createGameLibrary(join(gameLibrary.directory, '.generated'));
 const gameVersions = createGameVersions(join(gameLibrary.directory, '.versions'));
@@ -25,7 +27,7 @@ let window;
 let showPreview;
 let temporaryRoot;
 let resultFilename;
-let generating;
+const generations = new Map();
 const generationTimeoutMs = 10 * 60_000;
 const generationTimeoutMessage = '生成已达到 10 分钟时限，请重试。';
 const generationCancelled = () => failure('GENERATION_CANCELLED', '已取消生成。');
@@ -36,6 +38,14 @@ let packagingTemplate = false;
 
 function failure(code, message) {
   return { ok: false, code, message };
+}
+
+function taskGeneration(taskId) {
+  if (!taskId) return undefined;
+  for (const item of generations.values()) {
+    if (item.taskId === taskId) return item;
+  }
+  return undefined;
 }
 
 function templateHtmlFromInput(input) {
@@ -60,15 +70,26 @@ function modelCredentials(config) {
   return profileCredentials(modelProfiles(config).find((item) => item.id === activeProfileId(config)));
 }
 
-function runEngine(request, out, apiKey, timeoutMs = 70_000, reportStage, signal) {
+function runEngine(request, out, apiKey, timeoutMs = 70_000, reportStage, signal, meta = {}) {
   return new Promise((settle) => {
     if (signal?.aborted) {
       settle(generationCancelled());
       return;
     }
+    const runId = randomUUID();
+    const operation = request.action;
+    const started = performance.now();
+    const details = { runId, operation, ...meta };
+    log.record('engine.start', details);
+    function finish(result) {
+      log.record('engine.finish', {
+        ...details, ok: result.ok, code: result.code, durationMs: Math.round(performance.now() - started)
+      });
+      settle(result);
+    }
     const child = spawn(java, ['-jar', engineJar, '--home', home, '--out', out], {
       windowsHide: true,
-      env: apiKey === undefined ? process.env : { ...process.env, GAMEFORGE_MODEL_API_KEY: apiKey },
+      env: { ...process.env, GAMEFORGE_LOG_REQUESTS: '1', ...(apiKey === undefined ? {} : { GAMEFORGE_MODEL_API_KEY: apiKey }) },
       stdio: ['pipe', 'pipe', 'pipe']
     });
     const output = [];
@@ -107,10 +128,23 @@ function runEngine(request, out, apiKey, timeoutMs = 70_000, reportStage, signal
     });
     const stderr = createInterface({ input: child.stderr, crlfDelay: Infinity });
     stderr.on('line', (line) => {
-      const stage = !stopped && reportStage &&
-        /^GAMEFORGE_PROGRESS (OPTIMIZE|GENERATE|LOCAL|EXPORT|MODEL_REQUEST|MODEL_ACCEPTED|MODEL_OUTPUT)$/.exec(line);
-      if (stage) reportStage(stage[1].toLowerCase());
-      else if (diagnostics.length < 4_000) diagnostics += (line + '\n').slice(0, 4_000 - diagnostics.length);
+      const stage = /^GAMEFORGE_PROGRESS (OPTIMIZE|GENERATE|LOCAL|EXPORT|MODEL_REQUEST|MODEL_ACCEPTED|MODEL_OUTPUT)$/.exec(line)?.[1];
+      if (stage) {
+        if (!stopped) reportStage?.(stage.toLowerCase());
+        if (!stage.startsWith('MODEL_')) log.record('engine.stage', { ...details, stage: stage.toLowerCase() });
+        return;
+      }
+      if (line.startsWith('GAMEFORGE_MODEL_LOG ')) {
+        try {
+          const trace = JSON.parse(line.slice('GAMEFORGE_MODEL_LOG '.length));
+          if (!['start', 'response', 'finish'].includes(trace.event)) return;
+          log.record('model.' + trace.event, { ...trace.fields, ...details });
+        } catch {
+          log.record('engine.invalid_model_log', details);
+        }
+        return;
+      }
+      if (diagnostics.length < 4_000) diagnostics += (line + '\n').slice(0, 4_000 - diagnostics.length);
     });
     child.on('error', () => {
       stopped ??= failure('JAVA_UNAVAILABLE', '无法启动 Java。请安装 Java 21 或较新版本。');
@@ -119,20 +153,20 @@ function runEngine(request, out, apiKey, timeoutMs = 70_000, reportStage, signal
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancel);
       if (stopped) {
-        settle(stopped);
+        finish(stopped);
         return;
       }
       if (code !== 0) {
         if (diagnostics) console.error(diagnostics);
-        settle(failure('ENGINE_UNAVAILABLE', '无法启动生成引擎。请先构建 Java 模块。'));
+        finish(failure('ENGINE_UNAVAILABLE', '无法启动生成引擎。请先构建 Java 模块。'));
         return;
       }
       try {
         const value = JSON.parse(Buffer.concat(output).toString('utf8'));
         if (typeof value?.ok !== 'boolean') throw new Error('Invalid response');
-        settle(value);
+        finish(value);
       } catch {
-        settle(failure('ENGINE_PROTOCOL', '生成引擎的响应格式有误。'));
+        finish(failure('ENGINE_PROTOCOL', '生成引擎的响应格式有误。'));
       }
     });
     child.stdin.on('error', () => {});
@@ -149,6 +183,7 @@ function register(channel, handler) {
       return await handler(payload);
     } catch (error) {
       console.error(error.message);
+      log.record('desktop.error', { operation: channel, error: error.name });
       return failure('DESKTOP_FAILURE', '桌面操作失败。请重试。');
     }
   });
@@ -198,7 +233,7 @@ register('forge:save-game', async (filename) => {
 });
 
 register('forge:delete-game', async (filename) => {
-  if (generating || savingTuning || changingGames) return failure('BUSY', '当前有游戏正在处理，请稍后删除。');
+  if (savingTuning || changingGames) return failure('BUSY', '当前有游戏正在处理，请稍后删除。');
   changingGames = true;
   try {
     const path = await gameLibrary.find(filename);
@@ -379,6 +414,12 @@ register('forge:open-plugins', async () => {
 });
 
 register('forge:settings', async () => ({ ok: true, ...settings(await configStore.read()) }));
+register('forge:read-log', async () => ({ ok: true, ...await log.read() }));
+register('forge:open-logs', async () => {
+  await mkdir(log.directory, { recursive: true });
+  const error = await shell.openPath(log.directory);
+  return error ? failure('OPEN_FAILED', '无法打开日志目录。') : { ok: true };
+});
 
 function setActiveModel(config, profile) {
   config.activeModelProfileId = profile?.id ?? null;
@@ -392,7 +433,7 @@ function setActiveModel(config, profile) {
 }
 
 async function changeModel(change) {
-  if (generating || changingModel) return failure('BUSY', '请等待当前操作完成后再修改模型配置。');
+  if (generations.size || changingModel) return failure('BUSY', '请等待当前生成完成后再修改模型配置。');
   changingModel = true;
   try {
     const problem = await change(await configStore.read());
@@ -462,15 +503,16 @@ register('forge:test-model', async (id) => {
 });
 
 register('forge:cancel-generation', (requestId) => {
-  if (typeof requestId !== 'string' || generating?.requestId !== requestId || generating.finished) {
+  const current = typeof requestId === 'string' ? generations.get(requestId) : undefined;
+  if (!current || current.finished) {
     return { ok: true, cancelled: false };
   }
-  generating.controller.abort();
+  current.controller.abort();
   return { ok: true, cancelled: true };
 });
 
 register('forge:generate', async (input) => {
-  if (generating || savingTuning || changingGames || changingModel) return failure('BUSY', '请等待当前操作完成后再生成。');
+  if (savingTuning || changingGames || changingModel) return failure('BUSY', '请等待当前操作完成后再生成。');
   if (typeof input?.prompt !== 'string' || input.prompt.length > 500 ||
       (input.templateId != null && typeof input.templateId !== 'string')) {
     return failure('INVALID_PROMPT', '请输入 1 至 500 字的游戏描述。');
@@ -489,11 +531,21 @@ register('forge:generate', async (input) => {
         origin.baseVersion >= origin.version)))) {
     return failure('INVALID_ORIGIN', '任务来源信息有误。');
   }
+  if (typeof requestId !== 'string' || !requestId || requestId.length > 100) {
+    return failure('INVALID_REQUEST', '生成请求标识无效。');
+  }
+  if (generations.has(requestId)) {
+    return failure('BUSY', '这个生成请求已经在处理中。');
+  }
+  const taskId = origin?.taskId;
+  if (taskGeneration(taskId)) {
+    return failure('TASK_BUSY', '这个对话正在生成，请等待完成后再发送。');
+  }
   const controller = new AbortController();
   const { signal } = controller;
-  generating = { requestId, controller };
+  const current = { requestId, taskId, controller, finished: false };
+  generations.set(requestId, current);
   const deadline = performance.now() + generationTimeoutMs;
-  resultFilename = undefined;
   function reportStage(stage) {
     if (!signal.aborted && typeof requestId === 'string' && requestId.length <= 100 && window && !window.isDestroyed()) {
       window.webContents.send('forge:generation-progress', { requestId, stage });
@@ -537,8 +589,14 @@ register('forge:generate', async (input) => {
     directory = await mkdtemp(join(generatedGames.directory, '.pending-'));
     const remaining = deadline - performance.now();
     if (remaining <= 0) return failure('ENGINE_TIMEOUT', generationTimeoutMessage);
-    const result = await runEngine(request, directory, credentials.apiKey, remaining, reportStage, signal);
+    const result = await runEngine(request, directory, credentials.apiKey, remaining, reportStage, signal,
+      { taskId, requestId });
     if (!result.ok) return result;
+    const reply = typeof result.reply === 'string' ? result.reply.slice(0, 4000) : '';
+    if (result.chat === true) {
+      return { ok: true, chat: true, needsHtml: false, reply, templateId: result.templateId,
+        title: result.title, modelMode: result.modelMode, solution: [] };
+    }
 
     const root = await realpath(directory);
     const output = await realpath(resolve(root, result.htmlPath));
@@ -558,16 +616,17 @@ register('forge:generate', async (input) => {
     const published = await generatedGames.publish(output, title, provenance && gameVersions,
       provenance, join(root, 'game.level.json'), signal);
     resultFilename = basename(published);
-    return { ok: true, title, templateId, solution, modelMode, filename: resultFilename, origin: provenance, savedToLibrary: false };
+    return { ok: true, needsHtml: true, title, templateId, solution, modelMode, reply,
+      filename: resultFilename, origin: provenance, savedToLibrary: false };
   } catch (error) {
     if (signal.aborted) return generationCancelled();
     throw error;
   } finally {
-    generating.finished = true;
+    current.finished = true;
+    generations.delete(requestId);
     if (directory) {
       await rm(directory, { recursive: true, force: true }).catch(console.error);
     }
-    generating = undefined;
   }
 });
 
@@ -620,7 +679,7 @@ register('forge:read-html', async (input) => {
 });
 
 register('forge:save-html-edit', async (input) => {
-  if (generating || savingTuning || changingGames) return failure('BUSY', '当前有游戏正在处理，请稍后保存。');
+  if (savingTuning || changingGames) return failure('BUSY', '当前有游戏正在处理，请稍后保存。');
   const { source, title, baseFilename, origin, mode = 'task' } = input ?? {};
   const imported = baseFilename == null;
   const toLibrary = mode !== 'task';
@@ -696,7 +755,7 @@ async function openPreview(source, title, theme) {
 }
 
 async function saveTunedGame(baseFilename, title, html, parameters, values) {
-  if (generating || savingTuning || changingGames) return failure('BUSY', '当前有游戏正在处理，请稍后保存。');
+  if (savingTuning || changingGames) return failure('BUSY', '当前有游戏正在处理，请稍后保存。');
   savingTuning = true;
   let directory;
   try {
@@ -812,6 +871,7 @@ app.whenReady().then(async () => {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event) => event.preventDefault());
   await window.loadFile(join(__dirname, 'index.html'));
+  log.record('desktop.start', { version: app.getVersion() });
 }).catch((error) => {
   console.error(error.message);
   app.quit();
@@ -823,5 +883,6 @@ app.on('will-quit', (event) => {
   event.preventDefault();
   const directory = temporaryRoot;
   temporaryRoot = undefined;
-  rm(directory, { recursive: true, force: true }).catch(console.error).finally(() => app.quit());
+  Promise.all([log.flush(), rm(directory, { recursive: true, force: true }).catch(console.error)])
+    .finally(() => app.quit());
 });

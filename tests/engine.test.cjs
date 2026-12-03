@@ -8,10 +8,12 @@ const { createInterface } = require('node:readline');
 const test = require('node:test');
 const { readTuning, tunedHtml, tuningValues } = require('../desktop/tuning.cjs');
 const { readEditSource } = require('../desktop/games.cjs');
+const { createLog } = require('../desktop/logs.cjs');
 
 const runtime = resolve(process.env.GAMEFORGE_TEST_RUNTIME || join(__dirname, '../runtime'));
 const jar = join(runtime, 'gameforge.jar');
 const java = process.env.GAMEFORGE_JAVA || 'java';
+const htmlRequirement = '\n要求生成一个可离线运行的单文件 HTML 游戏。';
 
 function fixture(context, enabledPlugins = []) {
   const home = mkdtempSync(join(tmpdir(), 'gameforge-test-'));
@@ -117,7 +119,8 @@ test('翻牌模板允许换画风和操作，旧版关卡可续改为完整 HTML
     const body = JSON.parse(Buffer.concat(chunks).toString());
     const content = body.input[0].content[0].text;
     requests.push(JSON.parse(content.slice(content.indexOf('\n') + 1)));
-    const level = requests.length === 1 ? { optimizedPrompt } : requests.length === 2 ? draft : game;
+    const level = Object.hasOwn(requests.at(-1), 'revision') ? { optimizedPrompt, needsHtml: true }
+      : requests.length === 2 ? draft : game;
     response.end(JSON.stringify({ status: 'completed', output: [{ type: 'message',
       content: [{ type: 'output_text', text: JSON.stringify(level) }] }] }));
   });
@@ -141,12 +144,16 @@ test('翻牌模板允许换画风和操作，旧版关卡可续改为完整 HTML
   assert.deepEqual(requests[0].previousRequests, ['猫咪咖啡馆的翻牌游戏']);
   assert.deepEqual(Object.keys(requests[0].templateRules).sort(), ['gameplay', 'outcome', 'settlement']);
   assert.match(requests[0].templateRules.outcome, /时间耗尽/);
-  assert.equal(requests[0].previousLevel, undefined);
+  assert.equal(requests[0].referenceHtml, undefined);
+  assert.deepEqual(exportedLevel(requests[0].previousLevel.html), previousLevel);
   assert.deepEqual(exportedLevel(requests[1].previousLevel.html), previousLevel);
+  assert.deepEqual(exportedLevel(requests[1].referenceHtml),
+    require('../plugins/arcade/templates/memory/definition.json').example);
+  assert.equal(requests[2].referenceHtml, requests[1].referenceHtml);
   assert.deepEqual(requests[1].schema.required, ['title', 'html']);
   assert.equal(requests[1].exampleLevel, undefined);
   assert.deepEqual(requests[1].templateRules, requests[0].templateRules);
-  assert.deepEqual(requests.slice(1).map(({ prompt }) => prompt), [optimizedPrompt, optimizedPrompt]);
+  assert.deepEqual(requests.slice(1).map(({ prompt }) => prompt), Array(2).fill(optimizedPrompt + htmlRequirement));
   assert.match(requests[2].validationIssues.find((issue) => issue.path === '/html').message, /script src/);
   const html = readFileSync(engine.html, 'utf8');
   assert.match(html, /#092155/);
@@ -157,6 +164,7 @@ test('翻牌模板允许换画风和操作，旧版关卡可续改为完整 HTML
   });
   assert.equal(second.ok, true, second.message);
   assert.deepEqual(requests.at(-1).previousLevel, game);
+  assert.equal(requests.at(-1).referenceHtml, requests[1].referenceHtml);
 });
 
 function exportedLevel(html) {
@@ -188,6 +196,37 @@ test('五个随附小游戏插件可独立加载和离线导出', (context) => {
     assert.match(html, /<script>\s*const element/);
     assert.doesNotMatch(html, /__PLAY__|<script[^>]+src=/);
   }
+});
+
+test('全部随附模板与对话模式均可列出，模板可离线生成', (context) => {
+  const arcade = ['runner', 'breakout', 'memory', 'snake', 'catch'].map((game) => `arcade-${game}.jar`);
+  const filenames = [...arcade, 'grid-maze.jar'];
+  const engine = fixture(context, filenames);
+  for (const filename of arcade) {
+    copyFileSync(join(runtime, 'bundled-arcade', filename), join(engine.plugins, filename));
+  }
+  copyFileSync(join(runtime, 'plugins', 'grid-maze.jar'), join(engine.plugins, 'grid-maze.jar'));
+
+  const listing = engine.run({ action: 'listTemplates' });
+  assert.equal(listing.ok, true);
+  assert.deepEqual(listing.warnings, []);
+  const ids = listing.templates.map((entry) => entry.id);
+  for (const id of ['blank', 'escape', 'grid-maze', ...arcade.map((name) => name.replace('.jar', '')), 'chat']) {
+    assert.ok(ids.includes(id), '缺少模板 ' + id);
+  }
+  const chat = listing.templates.find((entry) => entry.id === 'chat');
+  assert.equal(chat.name, '对话模式');
+  assert.equal(chat.onlineOnly, true);
+  assert.equal(chat.chat, true);
+
+  for (const id of ids.filter((id) => id !== 'chat')) {
+    const result = engine.run({ action: 'generate', templateId: id, prompt: '集成检查：生成一个可玩的游戏' });
+    assert.equal(result.ok, true, id + '：' + result.message);
+    assert.equal(result.templateId, id);
+    assert.equal(result.htmlPath, 'game.html');
+    assert.ok(readFileSync(engine.html, 'utf8').length > 0, id + ' 应输出 HTML');
+  }
+  assert.equal(engine.run({ action: 'generate', templateId: 'chat', prompt: '你好' }).code, 'ONLINE_MODEL_REQUIRED');
 });
 
 test('内置密室输出 HTML 和求解步骤', (context) => {
@@ -277,8 +316,8 @@ test('Responses 使用正确路径、请求格式和 SSE 或 JSON 响应', async
       return;
     }
     const input = JSON.parse(body.input[0].content[0].text.split('\n')[1]);
-    const result = input.test === 'connection' ? { ok: true } : Object.hasOwn(input, 'revision')
-      ? { optimizedPrompt: '  ' } : game;
+    const result = input.test === 'connection' ? (body.model === 'bad-test-response' ? {} : { ok: true }) : Object.hasOwn(input, 'revision')
+      ? { optimizedPrompt: '  ', needsHtml: true } : game;
     const output = [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result) }] }];
     if (requests.length === 1) {
       response.setHeader('Content-Type', 'text/event-stream');
@@ -302,7 +341,7 @@ test('Responses 使用正确路径、请求格式和 SSE 或 JSON 响应', async
   assert.match(readFileSync(engine.html, 'utf8'), /Jump test/);
   assert.equal(requests.length, 3);
   const generateInput = requests[2].body.input[0].content[0].text;
-  assert.equal(JSON.parse(generateInput.slice(generateInput.indexOf('\n') + 1)).prompt, '做一个跳跃测试游戏');
+  assert.equal(JSON.parse(generateInput.slice(generateInput.indexOf('\n') + 1)).prompt, '做一个跳跃测试游戏' + htmlRequirement);
   for (const { path, auth, body } of requests) {
     assert.equal(path, '/api/codex/responses');
     assert.equal(auth, 'Bearer test-key');
@@ -312,6 +351,9 @@ test('Responses 使用正确路径、请求格式和 SSE 或 JSON 响应', async
     assert.equal(body.text.format.type, 'json_object');
     assert.equal(body.input[0].content[0].type, 'input_text');
   }
+  requests.length = 0;
+  const invalidTest = await engine.runOnline({ action: 'testModel', ...model, modelName: 'bad-test-response' });
+  assert.equal(invalidTest.code, 'MODEL_INVALID_RESPONSE');
   requests.length = 0;
   const exact = base + '/custom/';
   assert.deepEqual(await engine.runOnline({
@@ -324,6 +366,111 @@ test('Responses 使用正确路径、请求格式和 SSE 或 JSON 响应', async
   const exactResult = await engine.runOnline({ action: 'generate', prompt: '做一个跳跃测试游戏' });
   assert.equal(exactResult.ok, true, exactResult.message);
   assert.deepEqual(requests.map(({ path }) => path), Array(3).fill('/api/codex/custom/'));
+});
+
+test('对话模式由模型判断是否需要生成 HTML，并返回对话回复', async (context) => {
+  const engine = fixture(context);
+  const offline = fixture(context);
+  const requests = [];
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    const input = JSON.parse(body.messages[1].content);
+    requests.push(input);
+    let result;
+    if (input.prompt === '模拟优化 JSON 错误' && !input.optimizationIssue) {
+      response.end(JSON.stringify({ choices: [{ message: { content: '{"needsHtml":' } }] }));
+      return;
+    } else if (input.prompt === '模拟优化 JSON 错误') {
+      result = { needsHtml: false, reply: '优化重试成功。' };
+    } else if (input.prompt.includes('缺少判断')) {
+      result = { reply: '没有返回判断字段' };
+    } else if (Object.hasOwn(input, 'revision')) {
+      result = input.prompt.includes('随便聊聊')
+        ? { optimizedPrompt: input.prompt, needsHtml: false, reply: '当然可以，想聊什么？' }
+        : { optimizedPrompt: input.prompt, needsHtml: true, reply: '好的，正在为你生成跳跃游戏。' };
+    } else if (input.prompt.includes('输出截断')) {
+      response.end(JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: '{"html":' } }] }));
+      return;
+    } else if (input.prompt.includes('无效输出')) {
+      response.end(JSON.stringify({ choices: [{ message: { content: '{"html":' } }] }));
+      return;
+    } else {
+      result = { title: '跳跃对话', html: '<!doctype html><html><body>Chat jump</body></html>' };
+    }
+    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(() => new Promise((resolve) => server.close(resolve)));
+  writeFileSync(engine.config, JSON.stringify({
+    modelMode: 'online', modelFormat: 'openai', modelName: 'chat-test',
+    modelBaseUrl: 'http://127.0.0.1:' + server.address().port + '/v1'
+  }));
+
+  const catalog = engine.run({ action: 'listTemplates' });
+  assert.ok(catalog.templates.some((entry) => entry.id === 'chat' && entry.chat === true && entry.onlineOnly === true));
+  assert.equal(offline.run({ action: 'generate', templateId: 'chat', prompt: '你好' }).code, 'ONLINE_MODEL_REQUIRED');
+
+  const chat = await engine.runOnline({ action: 'generate', templateId: 'chat', prompt: '随便聊聊' });
+  assert.equal(chat.ok, true, chat.message);
+  assert.equal(chat.chat, true);
+  assert.equal(chat.needsHtml, false);
+  assert.equal(chat.reply, '当然可以，想聊什么？');
+  assert.equal(chat.htmlPath, null);
+  assert.equal(existsSync(engine.html), false);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].conversation, true);
+  assert.equal(requests[0].prompt, '随便聊聊');
+  assert.equal(requests[0].revision, false);
+
+  const plain = await engine.runOnline({ action: 'generate', prompt: '随便聊聊' });
+  assert.equal(plain.ok, true, plain.message);
+  assert.equal(plain.chat, true, '普通模板在模型判断不需要 HTML 时也应只回复对话');
+  assert.equal(plain.needsHtml, false);
+  assert.equal(plain.reply, '当然可以，想聊什么？');
+  assert.equal(requests[1].conversation, false);
+  assert.equal(requests[1].prompt, '随便聊聊');
+
+  const game = await engine.runOnline({ action: 'generate', templateId: 'chat', prompt: '做一个跳跃游戏' });
+  assert.equal(game.ok, true, game.message);
+  assert.equal(game.chat, false);
+  assert.equal(game.needsHtml, true);
+  assert.equal(game.reply, '好的，正在为你生成跳跃游戏。');
+  assert.equal(game.htmlPath, 'game.html');
+  assert.match(readFileSync(engine.html, 'utf8'), /Chat jump/);
+  assert.equal(requests.length, 4);
+  assert.equal(requests[2].conversation, true);
+  assert.equal(requests[2].prompt, '做一个跳跃游戏');
+  assert.equal(requests[3].prompt, '做一个跳跃游戏' + htmlRequirement);
+  assert.equal(requests[3].conversation, undefined);
+  const previousLevel = { title: game.title, html: '<!doctype html><html><body>终点距离 200 米。</body></html>' };
+  const question = await engine.runOnline({
+    action: 'generate', templateId: 'chat', prompt: '随便聊聊这版',
+    previousLevel
+  });
+  assert.equal(question.needsHtml, false);
+  assert.equal(requests[4].revision, true);
+  assert.deepEqual(requests[4].previousLevel, previousLevel);
+  assert.equal(requests.length, 5);
+  const undecided = await engine.runOnline({ action: 'generate', templateId: 'chat', prompt: '缺少判断' });
+  assert.equal(undecided.code, 'MODEL_INVALID_RESPONSE');
+  assert.equal(requests.length, 7);
+  assert.match(requests[6].optimizationIssue, /未返回是否需要生成 HTML/);
+  const recovered = await engine.runOnline({ action: 'generate', templateId: 'chat', prompt: '模拟优化 JSON 错误' });
+  assert.equal(recovered.reply, '优化重试成功。');
+  assert.equal(requests.length, 9);
+  assert.match(requests[8].optimizationIssue, /JSON/);
+  for (const [prompt, expected] of [
+    ['做一个跳跃游戏，模拟输出截断', 'MODEL_OUTPUT_TRUNCATED'],
+    ['做一个跳跃游戏，模拟无效输出', 'MODEL_INVALID_RESPONSE']
+  ]) {
+    const before = requests.length;
+    const failed = await engine.runOnline({ action: 'generate', templateId: 'chat', prompt });
+    assert.equal(failed.code, expected);
+    assert.equal(requests.length, before + 3);
+    assert.ok(requests.at(-1).validationIssues.length);
+  }
 });
 
 test('自由生成把离线依赖问题和原稿交给模型修复', async (context) => {
@@ -344,7 +491,7 @@ test('自由生成把离线依赖问题和原稿交给模型修复', async (cont
   ];
   draft.tuning = [{ ...repaired.tuning[0], default: 85 }];
   repaired.html = repaired.html.replace('</script></body>',
-    ';function height() { return window.gameForgeSettings.jumpHeight; }</script></body>');
+    ';const settings = window.gameForgeSettings; function height() { return settings["jumpHeight"]; }</script></body>');
   const prompts = [];
   const optimizations = [];
   const optimizedPrompt = '做一个单人跳跃游戏，通过跳跃越过障碍。';
@@ -356,7 +503,7 @@ test('自由生成把离线依赖问题和原稿交给模型修复', async (cont
     let result;
     if (Object.hasOwn(input, 'revision')) {
       optimizations.push(input);
-      result = { optimizedPrompt };
+      result = { optimizedPrompt, needsHtml: true };
     } else {
       prompts.push(input);
       result = prompts.length === 2 ? repaired : draft;
@@ -374,7 +521,7 @@ test('自由生成把离线依赖问题和原稿交给模型修复', async (cont
   assert.equal(result.ok, true, result.message);
   assert.equal(optimizations[0].prompt, request.prompt);
   assert.equal(optimizations[0].revision, false);
-  assert.deepEqual(prompts.map(({ prompt }) => prompt), [optimizedPrompt, optimizedPrompt]);
+  assert.deepEqual(prompts.map(({ prompt }) => prompt), Array(2).fill(optimizedPrompt + htmlRequirement));
   assert.equal(prompts[0].invalidDraft, undefined);
   assert.deepEqual(prompts[1].invalidDraft, draft);
   assert.equal(prompts[1].validationIssues.length, 3);
@@ -429,7 +576,7 @@ test('流式进度在响应结束前更新，鉴权失败无需再尝试生成',
     const input = JSON.parse(body.input[0].content[0].text.split('\n')[1]);
     if (Object.hasOwn(input, 'revision')) {
       response.end(JSON.stringify({ output: [{ type: 'message', content: [
-        { type: 'output_text', text: JSON.stringify({ optimizedPrompt: input.prompt }) }
+        { type: 'output_text', text: JSON.stringify({ optimizedPrompt: input.prompt, needsHtml: true }) }
       ] }] }));
       return;
     }
@@ -458,4 +605,32 @@ test('流式进度在响应结束前更新，鉴权失败无需再尝试生成',
   assert.match(failure.message, /401/);
   assert.equal(deniedRequests, 1);
   assert.deepEqual(stages, ['OPTIMIZE', 'MODEL_REQUEST']);
+});
+
+test('运行日志按顺序写入、读取最新内容并截断', async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), 'gameforge-log-'));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const log = createLog(directory);
+  for (let index = 0; index < 20; index += 1) {
+    log.record('test.event', { index });
+  }
+  await log.flush();
+  const first = await log.read();
+  assert.equal(first.filename, 'gameforge.log');
+  assert.equal(first.truncated, false);
+  const lines = first.text.trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(lines.length, 20);
+  assert.deepEqual(lines.map((line) => line.index), Array.from({ length: 20 }, (_value, index) => index));
+
+  log.record('test.large', { payload: 'x'.repeat(120 * 1024) });
+  log.record('test.finish', { done: true });
+  await log.flush();
+  const latest = await log.read();
+  assert.equal(latest.truncated, true);
+  assert.match(latest.text, /test\.finish/);
+  assert.ok(latest.text.length < 100 * 1024);
+  assert.ok(Date.parse(JSON.parse(latest.text.trim().split('\n').at(-1)).time) > 0);
+
+  const empty = createLog(join(directory, 'missing'));
+  assert.deepEqual(await empty.read(), { filename: 'gameforge.log', text: '', truncated: false });
 });

@@ -2,6 +2,7 @@ package com.gameforge.core;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.NullNode;
 import com.gameforge.spi.ValidationResult;
 import com.gameforge.spi.ValidationResult.Issue;
 import com.networknt.schema.ValidationMessage;
@@ -18,9 +19,15 @@ import java.util.List;
 import java.util.function.Consumer;
 
 public final class GameForge {
+    private static final String HTML_REQUIREMENT = "要求生成一个可离线运行的单文件 HTML 游戏。";
     public enum GenerationStage { OPTIMIZE, GENERATE, LOCAL, EXPORT, MODEL_REQUEST, MODEL_ACCEPTED, MODEL_OUTPUT }
 
-    public record GeneratedGame(String templateId, String title, String htmlPath, List<String> solution) {}
+    public record GeneratedGame(String templateId, String title, String htmlPath, List<String> solution,
+                                boolean chat, String reply) {
+        static GeneratedGame conversation(String templateId, String reply) {
+            return new GeneratedGame(templateId, "", null, List.of(), true, reply);
+        }
+    }
 
     public static void testModel(EngineConfig config) {
         new OnlineModel(config).testConnection();
@@ -71,8 +78,13 @@ public final class GameForge {
         if (templateId == null || templateId.isEmpty()) {
             templateId = BlankTemplate.ID;
         }
+        boolean conversation = "chat".equals(templateId);
+        if (conversation && !online) {
+            throw new GenerationException("ONLINE_MODEL_REQUIRED", "请先在「我的」启用在线模型，再使用对话模式。");
+        }
 
-        TemplateRegistry.Entry entry = registry.entries().get(templateId);
+        TemplateRegistry.Entry entry = conversation ? registry.entries().get(BlankTemplate.ID)
+                : registry.entries().get(templateId);
         if (entry == null) {
             throw new GenerationException("TEMPLATE_NOT_FOUND", "这个模板尚未启用。请检查配置后重启应用。");
         }
@@ -82,8 +94,7 @@ public final class GameForge {
         }
         var rules = online ? TemplateRules.of(entry.template()) : null;
         String defaults = custom == null ? "" : custom.definition().defaults();
-        String referenceHtml = online && previousLevel == null && custom != null && custom.definition().html() != null
-                ? custom.definition().html().source() : null;
+        var sourceEntry = entry;
         if (online) {
             if (previousLevel != null && !previousLevel.path("html").isTextual()) {
                 previousLevel = JsonNodeFactory.instance.objectNode()
@@ -95,10 +106,18 @@ public final class GameForge {
         var descriptor = entry.template().descriptor();
         GenerationModel model = GenerationModel.from(config, progress);
         String optimizedPrompt = prompt.strip();
+        String reply = "";
         if (online) {
             progress.accept(GenerationStage.OPTIMIZE);
-            optimizedPrompt = model.optimizePrompt(optimizedPrompt, rules, defaults, context, previousLevel != null);
+            var optimized = model.optimizePrompt(optimizedPrompt, rules, defaults, context,
+                    previousLevel, conversation);
+            reply = optimized.reply();
+            if (!optimized.needsHtml()) {
+                return GeneratedGame.conversation(templateId, reply);
+            }
+            optimizedPrompt = requireHtml(optimized.prompt());
         }
+        String referenceHtml = online ? referenceHtml(sourceEntry) : null;
         progress.accept(online ? GenerationStage.GENERATE : GenerationStage.LOCAL);
         GenerationModel.Repair repair = null;
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -106,8 +125,17 @@ public final class GameForge {
             if (remaining.isNegative() || remaining.isZero()) {
                 throw new GenerationException("MODEL_TIMEOUT", "生成已达到 10 分钟时限，请重试。");
             }
-            JsonNode level = model.generate(optimizedPrompt, descriptor, rules, defaults, referenceHtml, context,
-                    previousLevel, repair, remaining);
+            JsonNode level;
+            try {
+                level = model.generate(optimizedPrompt, descriptor, rules, defaults, referenceHtml, context,
+                        previousLevel, repair, remaining);
+            } catch (GenerationException exception) {
+                if (!online || attempt != 0 || !List.of("MODEL_INVALID_RESPONSE", "MODEL_OUTPUT_TRUNCATED").contains(exception.code())) {
+                    throw exception;
+                }
+                repair = new GenerationModel.Repair(NullNode.getInstance(), List.of(new Issue("$", exception.getMessage())));
+                continue;
+            }
             var messages = entry.schema().validate(level);
             if (!messages.isEmpty()) {
                 var issues = messages.stream()
@@ -116,6 +144,9 @@ public final class GameForge {
                         .map(message -> new Issue(message.getInstanceLocation().toString(), message.getMessage()))
                         .toList();
                 if (attempt == 1) {
+                    if (online) {
+                        throw new GenerationException("INVALID_GAME_HTML", "模型返回的游戏缺少有效的标题或 HTML。", issues);
+                    }
                     throw new GenerationException("LEVEL_SCHEMA_INVALID", "关卡数据不符合模板结构。", issues);
                 }
                 repair = new GenerationModel.Repair(level, issues);
@@ -129,7 +160,9 @@ public final class GameForge {
             }
             if (result.valid()) {
                 progress.accept(GenerationStage.EXPORT);
-                return export(entry, templateId, level, result, keepLevel, directory);
+                var game = export(entry, templateId, level, result, keepLevel, directory);
+                return new GeneratedGame(game.templateId(), game.title(), game.htmlPath(), game.solution(),
+                        false, reply);
             }
             repair = new GenerationModel.Repair(level, result.issues());
         }
@@ -137,6 +170,20 @@ public final class GameForge {
             throw new GenerationException("INVALID_GAME_HTML", "模型未生成可离线使用的 HTML 游戏。", repair.issues());
         }
         throw new GenerationException("LEVEL_UNSOLVABLE", "关卡无法通过模板的玩法校验。", repair.issues());
+    }
+
+    private static String requireHtml(String prompt) {
+        return prompt.contains(HTML_REQUIREMENT) ? prompt : prompt + "\n" + HTML_REQUIREMENT;
+    }
+
+    private static String referenceHtml(TemplateRegistry.Entry entry) {
+        var template = entry.template();
+        if (template instanceof CustomTemplate custom) {
+            if (custom.definition().html() != null) return custom.definition().html().source();
+            template = custom.base();
+        }
+        if (template instanceof BlankTemplate) return null;
+        return render(entry, template.descriptor().exampleLevel());
     }
 
     private static GeneratedGame export(TemplateRegistry.Entry entry, String templateId, JsonNode level,
@@ -164,7 +211,8 @@ public final class GameForge {
         } catch (IOException exception) {
             throw new GenerationException("EXPORT_FAILED", "无法写入游戏文件。");
         }
-        return new GeneratedGame(templateId, level.path("title").asText(descriptor.name()), "game.html", validation.solution());
+        return new GeneratedGame(templateId, level.path("title").asText(descriptor.name()), "game.html",
+                validation.solution(), false, "");
     }
 
     private static String render(TemplateRegistry.Entry entry, JsonNode level) {

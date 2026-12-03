@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('forge', {
   togglePlugin: (request) => ipcRenderer.invoke('forge:toggle-plugin', request),
   openPlugins: () => ipcRenderer.invoke('forge:open-plugins'),
   settings: () => ipcRenderer.invoke('forge:settings'),
+  readLog: () => ipcRenderer.invoke('forge:read-log'),
+  openLogs: () => ipcRenderer.invoke('forge:open-logs'),
   saveSettings: (request) => ipcRenderer.invoke('forge:save-settings', request),
   testModel: (id) => ipcRenderer.invoke('forge:test-model', id),
   deleteModel: (id) => ipcRenderer.invoke('forge:delete-model', id),
