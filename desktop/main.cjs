@@ -171,6 +171,12 @@ register('forge:game-cover', async (filename) => {
   return cover ? { ok: true, ...cover } : failure('GAME_COVER_UNAVAILABLE', '无法读取游戏展示图片。');
 });
 
+register('forge:game-comparison', async (filename) => {
+  const parameters = await gameLibrary.comparisonParameters(filename, gameVersions);
+  return parameters === null ? failure('GAME_NOT_FOUND', '找不到这个游戏，请刷新游戏库。')
+    : { ok: true, parameters };
+});
+
 register('forge:save-game-cover', async (input) => {
   if (changingGames) return failure('BUSY', '当前有游戏正在处理，请稍后上传。');
   const { filename, cover } = input ?? {};
@@ -555,7 +561,7 @@ register('forge:generate', async (input) => {
     }
     const { title, templateId, solution, modelMode } = result;
     const provenance = origin ? {
-      taskId: origin.taskId, taskName: origin.taskName,
+      taskId: origin.taskId, taskName: origin.taskName, prompt: input.prompt,
       templateName: templateId === input.templateId ? origin.templateName : '空模板', templateId,
       version: await gameVersions.nextVersion(origin.taskId, origin.version),
       ...(revision && { baseVersion: origin.baseVersion, baseFilename: revision.filename })
@@ -584,6 +590,10 @@ async function findGeneratedGame(filename) {
 
 const maxEditorBytes = 1024 * 1024;
 const maxRevisionBytes = 2 * 1024 * 1024;
+
+function validEditorSource(source) {
+  return typeof source === 'string' && source.trim() !== '' && Buffer.byteLength(source, 'utf8') <= maxEditorBytes;
+}
 
 async function readHtmlSource(path, limit = maxEditorBytes) {
   const info = await stat(path);
@@ -626,12 +636,24 @@ register('forge:read-html', async (input) => {
     : failure('INVALID_HTML_FILE', '找不到 HTML，或文件不是 1 MB 以内的 UTF-8 文档。');
 });
 
+register('forge:preview-html-edit', async (input) => {
+  const { source, title, baseFilename, library, theme } = input ?? {};
+  if (!validEditorSource(source)) return failure('INVALID_HTML_EDIT', '请输入不超过 1 MB 的非空 HTML 源码。');
+  const base = baseFilename == null ? null : await editableGame(baseFilename, library === true);
+  const name = typeof title === 'string' ? title.trim().slice(0, 100) : '';
+  await showPreview(window, {
+    source: base?.path, html: base ? base.render(source) : source,
+    title: name ? name + ' · 工作台' : '工作台草稿', theme
+  });
+  return { ok: true };
+});
+
 register('forge:save-html-edit', async (input) => {
   if (generating || savingTuning || changingGames) return failure('BUSY', '当前有游戏正在处理，请稍后保存。');
   const { source, title, baseFilename, origin, mode = 'task' } = input ?? {};
   const imported = baseFilename == null;
   const toLibrary = mode !== 'task';
-  if (typeof source !== 'string' || !source.trim() || Buffer.byteLength(source, 'utf8') > maxEditorBytes ||
+  if (!validEditorSource(source) ||
       typeof title !== 'string' || !title.trim() || title.length > 100 ||
       !['task', 'copy', 'overwrite'].includes(mode) || (mode === 'overwrite' && imported) ||
       ((!toLibrary || origin != null) && (
@@ -698,7 +720,7 @@ async function openPreview(source, title, theme) {
     htmlFor: (values) => tunedHtml(html, parameters, values),
     saveVersion: (values) => saveTunedGame(filename, displayName, html, parameters, values)
   } : null;
-  await showPreview(window, source, displayName, theme === 'dark' ? 'dark' : 'light', tuning);
+  await showPreview(window, { source, title: displayName, theme, tuning });
   return { ok: true };
 }
 
@@ -709,7 +731,8 @@ async function saveTunedGame(baseFilename, title, html, parameters, values) {
   try {
     const base = await gameVersions.origin(baseFilename);
     const origin = base ? {
-      ...base, baseFilename, baseVersion: base.version,
+      taskId: base.taskId, taskName: base.taskName, templateId: base.templateId, templateName: base.templateName,
+      baseFilename, baseVersion: base.version,
       version: await gameVersions.nextVersion(base.taskId, base.version + 1)
     } : undefined;
     await gameLibrary.prepare();

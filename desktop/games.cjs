@@ -2,6 +2,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { replaceFile } = require('./config.cjs');
+const { readTuning, validatedTuning } = require('./tuning.cjs');
 
 const htmlFile = /\.html?$/i;
 const generatedSuffix = /--[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -226,6 +227,16 @@ function createGameLibrary(directory) {
     return await regularFile(path) ? path : null;
   }
 
+  async function comparisonParameters(filename, versions) {
+    if (!validFilename(filename)) return null;
+    const path = join(directory, filename);
+    const info = await regularFile(path);
+    if (!info) return null;
+    let parameters = info.size <= 8 * maximumRevision ? readTuning(await readFile(path, 'utf8')) : [];
+    if (!parameters.length) parameters = validatedTuning((await versions.level(filename))?.tuning);
+    return parameters.map(({ id, label, unit = '', default: value }) => ({ id, label, unit, value }));
+  }
+
   async function readCover(filename) {
     if (!await find(filename)) return null;
     const path = coverPath(filename);
@@ -263,7 +274,7 @@ function createGameLibrary(directory) {
     }
   }
 
-  return { directory, prepare, publish, list, find, saveDraft, readCover, saveCover };
+  return { directory, prepare, publish, list, find, saveDraft, readCover, saveCover, comparisonParameters };
 }
 
 module.exports = { createGameLibrary, createGameVersions, readEditSource, coverMime, maxCoverBytes };

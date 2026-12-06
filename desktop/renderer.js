@@ -908,6 +908,12 @@ function storeGameName(filename, name, status) {
   for (const card of document.querySelectorAll('[data-game-filename]')) {
     if (card.dataset.gameFilename === filename) showGameName(card, name);
   }
+  const game = libraryGames.find((entry) => entry.filename === filename);
+  if (game) {
+    game.displayTitle = name;
+    libraryRows.delete(filename);
+    renderLibraryMatches();
+  }
   if (revisionBase(activeTask)?.result.filename === filename) showRevision();
   return true;
 }
@@ -916,6 +922,11 @@ const gamesList = byId('games-list');
 const gameDetails = byId('game-details');
 const gameDetailBody = byId('game-detail-body');
 const gamesEmpty = byId('games-empty');
+const gamesSearch = byId('games-search');
+const gamesSource = byId('games-source');
+const clearGameFilters = byId('clear-games-filters');
+const libraryRows = new Map();
+let libraryGames = [];
 const refreshGamesButton = byId('refresh-games');
 const refreshWorkbenchButton = byId('refresh-workbench-files');
 const workbenchFiles = byId('workbench-files');
@@ -931,11 +942,20 @@ function showLibraryGameDate(time, modifiedAt) {
   time.textContent = gameDate.format(modifiedAt);
 }
 
-function libraryGameOrigin(origin, sourceTask) {
+function libraryGameOrigin({ origin, taskName }) {
   return origin
-    ? '任务：' + (sourceTask ? taskTitle(sourceTask) : origin.taskName) +
-      ' · ' + origin.templateName + ' · ' + versionLabel(origin)
+    ? '任务：' + taskName + ' · ' + origin.templateName + ' · ' + versionLabel(origin)
     : '本地 HTML';
+}
+
+function updateCompareButton(detail, game) {
+  const button = detail.querySelector('.game-card-compare');
+  const candidates = game ? comparisonCandidates(game, libraryGames) : [];
+  button.hidden = !candidates.length;
+  button.onclick = button.hidden ? null : () => {
+    const task = tasks.items.find((item) => item.id === game.origin?.taskId);
+    openLibraryComparison(game, candidates, task);
+  };
 }
 
 function openGameDetails(game) {
@@ -944,10 +964,20 @@ function openGameDetails(game) {
   bindGameName(detail, game.filename, game.title);
   bindGameCover(detail, game);
   showLibraryGameDate(detail.querySelector('time'), game.modifiedAt);
-  detail.querySelector('.game-detail-origin').textContent = libraryGameOrigin(game.origin, sourceTask);
+  detail.querySelector('.game-detail-origin').textContent = libraryGameOrigin(game);
   detail.querySelector('.game-detail-file').textContent = game.filename;
   const taskButton = detail.querySelector('.game-card-task');
+  const versionsButton = detail.querySelector('.game-card-versions');
+  updateCompareButton(detail, game);
   const status = detail.querySelector('.feedback');
+  versionsButton.hidden = !game.origin?.taskId;
+  versionsButton.addEventListener('click', () => {
+    gamesSource.value = 'task:' + game.origin.taskId;
+    gamesSearch.value = '';
+    renderLibraryMatches();
+    gameDetails.close();
+    gamesSource.focus();
+  });
   taskButton.hidden = !sourceTask;
   taskButton.addEventListener('click', () => {
     activate(byId('tab-generate'));
@@ -972,6 +1002,32 @@ function openGameDetails(game) {
   gameDetailBody.replaceChildren(detail);
   gameDetails.showModal();
   gameDetails.scrollTop = 0;
+}
+
+function libraryRow(game) {
+  if (libraryRows.has(game.filename)) return libraryRows.get(game.filename);
+  const item = byId('game-row').content.firstElementChild.cloneNode(true);
+  const row = item.firstElementChild;
+  row.dataset.gameFilename = game.filename;
+  showGameName(row, game.displayTitle);
+  showLibraryGameDate(row.querySelector('time'), game.modifiedAt);
+  row.querySelector('.game-row-origin').textContent = libraryGameOrigin(game);
+  if (game.hasCover) {
+    showCoverImage(row.querySelector('.game-card-image'), window.forge.gameCover(game.filename).then(coverDataUrl).catch(() => undefined));
+  }
+  row.addEventListener('click', () => openGameDetails(game));
+  libraryRows.set(game.filename, item);
+  return item;
+}
+
+function renderLibraryMatches() {
+  const matches = filterLibraryGames(libraryGames, gamesSearch.value, gamesSource.value);
+  gamesList.replaceChildren(...matches.map(libraryRow));
+  clearGameFilters.disabled = !gamesSearch.value && !gamesSource.value;
+  gamesEmpty.hidden = matches.length > 0;
+  gamesEmpty.firstElementChild.textContent = libraryGames.length
+    ? '没有符合条件的游戏。试试其他关键词或清除筛选。'
+    : '游戏库为空。生成游戏或将 HTML 文件放入 games 目录。';
 }
 
 async function refreshGames() {
@@ -1006,25 +1062,31 @@ async function refreshGames() {
       saveTasks(undefined, undefined, 'games-status');
       renderConversation();
     }
-    const games = result.games.map((game) => ({ ...game, origin: game.origin ?? savedOrigins.get(game.filename) }));
-    const rows = games.map((game) => {
-      const item = byId('game-row').content.firstElementChild.cloneNode(true);
-      const row = item.firstElementChild;
-      row.dataset.gameFilename = game.filename;
-      showGameName(row, gameNames[game.filename] ?? game.title);
-      showLibraryGameDate(row.querySelector('time'), game.modifiedAt);
-      const sourceTask = game.origin && tasks.items.find((task) => task.id === game.origin.taskId);
-      row.querySelector('.game-row-origin').textContent = libraryGameOrigin(game.origin, sourceTask);
-      if (game.hasCover) {
-        showCoverImage(row.querySelector('.game-card-image'), window.forge.gameCover(game.filename).then(coverDataUrl).catch(() => undefined));
-      }
-      row.addEventListener('click', () => openGameDetails(game));
-      return item;
+    const taskNames = new Map(tasks.items.map((task) => [task.id, taskTitle(task)]));
+    libraryGames = result.games.map((game) => {
+      const origin = game.origin ?? savedOrigins.get(game.filename);
+      return { ...game, origin, displayTitle: gameNames[game.filename] ?? game.title,
+        taskName: taskNames.get(origin?.taskId) ?? origin?.taskName };
     });
-    gamesList.replaceChildren(...rows);
-    renderWorkbenchFiles(games);
-    gamesEmpty.hidden = rows.length > 0;
-    gamesEmpty.firstElementChild.textContent = '游戏库为空。生成游戏或将 HTML 文件放入 games 目录。';
+    const selectedSource = gamesSource.value;
+    gamesSource.length = 2;
+    for (const { value, label } of libraryTaskOptions(libraryGames)) {
+      gamesSource.add(new Option(label, value));
+    }
+    gamesSource.value = selectedSource;
+    if (gamesSource.selectedIndex < 0) gamesSource.value = '';
+    byId('games-filters').hidden = !libraryGames.length;
+    if (!libraryGames.length) {
+      gamesSearch.value = '';
+      gamesSource.value = '';
+    }
+    libraryRows.clear();
+    renderLibraryMatches();
+    if (gameDetails.open) {
+      const detail = gameDetailBody.firstElementChild;
+      updateCompareButton(detail, libraryGames.find((item) => item.filename === detail.dataset.gameFilename));
+    }
+    renderWorkbenchFiles(libraryGames);
     return true;
   } catch {
     if (request !== gamesRequest) return;
@@ -1092,6 +1154,14 @@ async function runLibraryAction(action, status = 'games-status') {
 }
 
 refreshGamesButton.addEventListener('click', refreshGames);
+gamesSearch.addEventListener('input', renderLibraryMatches);
+gamesSource.addEventListener('change', renderLibraryMatches);
+clearGameFilters.addEventListener('click', () => {
+  gamesSearch.value = '';
+  gamesSource.value = '';
+  renderLibraryMatches();
+  gamesSearch.focus();
+});
 byId('close-game-details').addEventListener('click', () => gameDetails.close());
 gameDetails.addEventListener('click', (event) => {
   if (event.target === gameDetails) gameDetails.close();
@@ -1512,6 +1582,7 @@ async function runResultAction(control, status, action, success = '') {
 const htmlEditor = byId('html-editor-form');
 const htmlEditorName = byId('html-editor-name');
 const htmlEditorSource = byId('html-editor-source');
+const previewHtmlEdit = byId('preview-html-edit');
 const saveHtmlEdit = byId('save-html-edit');
 const overwriteHtmlEdit = byId('overwrite-html-edit');
 const cancelHtmlEdit = byId('cancel-html-edit');
@@ -1656,6 +1727,14 @@ openWorkbenchHtml.addEventListener('click', () => runLibraryAction(
 ));
 htmlEditorName.addEventListener('input', showHtmlDirty);
 htmlEditorSource.addEventListener('input', showHtmlDirty);
+previewHtmlEdit.addEventListener('click', () => {
+  if (!htmlEdit || openingHtml || discardHtmlDialog.open) return;
+  return runResultAction(previewHtmlEdit, byId('html-editor-status'), () => window.forge.previewHtmlEdit({
+    title: htmlEditorName.value.trim(), source: htmlSource(),
+    baseFilename: htmlEdit.baseFilename, library: htmlEdit.library === true,
+    theme: document.documentElement.dataset.theme
+  }));
+});
 htmlEditorTask.addEventListener('click', () => {
   const task = htmlEdit?.task;
   if (!task || !tasks.items.includes(task)) return;

@@ -8,6 +8,7 @@ const {
 } = require('../desktop/config.cjs');
 const { createGameLibrary, createGameVersions } = require('../desktop/games.cjs');
 const { readTuning, tunedHtml, tuningValues } = require('../desktop/tuning.cjs');
+const { filterLibraryGames, libraryTaskOptions } = require('../desktop/library-search.js');
 
 async function temporary(context) {
   const directory = await mkdtemp(join(tmpdir(), 'gameforge-desktop-'));
@@ -143,6 +144,44 @@ test('游戏库忽略非 HTML 文件', async (context) => {
   await writeFile(join(directory, 'readme.txt'), 'x', 'utf8');
   await writeFile(join(directory, 'game.html'), '<!doctype html>', 'utf8');
   assert.deepEqual((await library.list()).map((game) => game.filename), ['game.html']);
+});
+
+const libraryEditions = [
+  { filename: 'local.html', title: '本地迷宫' },
+  { filename: 'v1.html', title: '夜间迷宫', origin: { taskId: 'a', taskName: '课堂作业', version: 1 } },
+  { filename: 'v2.html', title: '夜间迷宫', displayTitle: 'Moon Gate',
+    origin: { taskId: 'a', taskName: '课堂作业', version: 2 } },
+  { filename: 'other.html', title: '夜间迷宫', origin: { taskId: 'b', taskName: '课堂作业', version: 2 } },
+  { filename: 'v20.html', title: '夜间迷宫', origin: { taskId: 'a', taskName: '课堂作业', version: 20 } }
+];
+
+test('游戏库按展示名、原名和精确版本组合检索，清空后恢复完整列表', () => {
+  assert.deepEqual(filterLibraryGames(libraryEditions, '  moon  V2 '), [libraryEditions[2]]);
+  assert.deepEqual(filterLibraryGames(libraryEditions, '夜间迷宫 V2'), [libraryEditions[2], libraryEditions[3]]);
+  assert.deepEqual(filterLibraryGames(libraryEditions, '课堂作业 V1'), [libraryEditions[1]]);
+  assert.deepEqual(filterLibraryGames(libraryEditions, '未收录'), []);
+  assert.deepEqual(filterLibraryGames(libraryEditions, '  '), libraryEditions);
+});
+
+test('搜索 V2 同时命中完整文件名、标题中的版本词和任务版本，并排除 V20', () => {
+  const local = { filename: '迷宫 V2.html', displayTitle: '夜游' };
+  const renamed = { filename: 'map.html', displayTitle: '迷宫（Ｖ２）' };
+  const generated = { filename: 'generated.html', title: '迷宫', origin: { taskId: 'a', version: 2 } };
+  const games = [local, renamed, generated, { filename: '迷宫 V20.html' }, { filename: 'previewV2.html' }];
+  assert.deepEqual(filterLibraryGames(games, '迷宫 V2.html'), [local]);
+  assert.deepEqual(filterLibraryGames(games, '迷宫 V2'), [local, renamed, generated]);
+  assert.deepEqual(filterLibraryGames(games, 'V2', 'local'), [local, renamed]);
+});
+
+test('同名任务分别筛选，按版本号倒序显示，本地 HTML 可单独查找', () => {
+  const options = libraryTaskOptions(libraryEditions);
+  assert.deepEqual(options.map((option) => option.value).sort(), ['task:a', 'task:b']);
+  assert.equal(new Set(options.map((option) => option.label)).size, 2);
+  assert.deepEqual(filterLibraryGames(libraryEditions, '', 'task:a').map((game) => game.filename),
+    ['v20.html', 'v2.html', 'v1.html']);
+  assert.deepEqual(filterLibraryGames(libraryEditions, 'V2', 'task:b'), [libraryEditions[3]]);
+  assert.deepEqual(filterLibraryGames(libraryEditions, '迷宫', 'local'), [libraryEditions[0]]);
+  assert.deepEqual(filterLibraryGames(libraryEditions, 'V2', 'local'), []);
 });
 
 test('版本快照记录来源、关卡数据和递增版本号', async (context) => {
