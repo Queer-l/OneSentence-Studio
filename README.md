@@ -119,6 +119,32 @@ npm.cmd test
 - 故障演示可在临时工作副本中将迷宫样例 `plugins/grid-maze/src/main/resources/com/gameforge/maze/example.json` 中的 `K` 改为 `.`。重建后运行测试应出现迷宫集成测试失败。恢复钥匙再重建，复测应通过。
 - [GitHub Actions](https://github.com/Queer-l/OneSentence-Studio/actions) 会在推送 `main`、版本 Tag 或提交 PR 时执行依赖安装、构建、语法检查、桌面单元测试和引擎集成测试。
 
+## Git 提交记录
+
+下表按 Git 日志顺序记录截至 2026-12-07 已纳入 `main` 的提交。点击提交号可查看改动，带版本标签的提交可从 [Releases](https://github.com/Queer-l/OneSentence-Studio/releases) 查看发布记录。
+
+| 日期 | 提交 | 改动摘要 |
+| --- | --- | --- |
+| 2026-12-07 | [`3bbb2f8`](https://github.com/Queer-l/OneSentence-Studio/commit/3bbb2f8580f3aaa71be0ea224d3844da2027656c) | 完善分工记录与易用性改进说明。 |
+| 2026-12-07 | [`5062b25`](https://github.com/Queer-l/OneSentence-Studio/commit/5062b254efc47205e392d2db64d64d110dcd1419) | 更新设计文档并缩减页尾留白。 |
+| 2026-12-07 | [`89a3a9c`](https://github.com/Queer-l/OneSentence-Studio/commit/89a3a9c0e4c0e262f124a6c6f71412e5987a36f1) | 将 `main` 合并到 `developing`。 |
+| 2026-12-07 | [`2c79e06`](https://github.com/Queer-l/OneSentence-Studio/commit/2c79e0637646f64a4194fe4d05cc46b9ba80fba6) | 改进模型流式回复和 HTML 版本修改。 |
+| 2026-12-06 | [`98219fb`](https://github.com/Queer-l/OneSentence-Studio/commit/98219fbe5af74e05d31e853268c70a8514aeb13e) | 新增游戏库搜索筛选、版本对比和工作台草稿试玩。 |
+| 2026-12-03 | [`d7ad0a3`](https://github.com/Queer-l/OneSentence-Studio/commit/d7ad0a388a5e2505ecb568794f01d0f4b67e7a02) | 新增对话模式、独立任务并行生成与运行日志。 |
+| 2026-12-01 | [`5c609b8`](https://github.com/Queer-l/OneSentence-Studio/commit/5c609b893e0e39f894529d1fde26e91fea1710e8) | 合并性能优化 [PR #2](https://github.com/Queer-l/OneSentence-Studio/pull/2)。 |
+| 2026-12-01 | [`cdffbda`](https://github.com/Queer-l/OneSentence-Studio/commit/cdffbdaa1d0a3a928f575d1b96cf3ee0a08f9517) | 优化模板加载、草稿持久化与引擎启动。 |
+| 2026-12-01 | [`7417f70`](https://github.com/Queer-l/OneSentence-Studio/commit/7417f709d2fa167efe56d0176fa91ad49483e17d) | 显示模型请求状态并支持取消生成。 |
+| 2026-12-01 | [`48c95c6`](https://github.com/Queer-l/OneSentence-Studio/commit/48c95c64e2dd8b99ef119bf13d6b093fd5684479) | 发布 `v0.1.6`。 |
+| 2026-12-01 | [`2d6fa46`](https://github.com/Queer-l/OneSentence-Studio/commit/2d6fa46d8add46d50e443bccc1124ef34dc14b23) | 发布 `v0.1.5`。 |
+| 2026-12-01 | [`8937c3b`](https://github.com/Queer-l/OneSentence-Studio/commit/8937c3bb63f83d9b0b274d53a397b23ad1839f4b) | 支持游戏库封面图片并固定顶栏。 |
+| 2026-11-30 | [`31266d6`](https://github.com/Queer-l/OneSentence-Studio/commit/31266d622f506928b2c914297f67bddffd0bf8ee) | 新增 HTML 工作台和小游戏模板。 |
+| 2026-11-30 | [`0eaf5ba`](https://github.com/Queer-l/OneSentence-Studio/commit/0eaf5ba07423bd744904da89b531c2603ec2a2f1) | 新增「边玩边调」并改进生成流程，对应 `v0.1.4`。 |
+| 2026-11-29 | [`f5027a1`](https://github.com/Queer-l/OneSentence-Studio/commit/f5027a11298113bbe3b5e0769aef19792586c15c) | 发布 `v0.1.3`。 |
+| 2026-11-29 | [`9fb700f`](https://github.com/Queer-l/OneSentence-Studio/commit/9fb700f0478e345928ed094add409677c1e1bdc8) | 准备课程提交版本 `v0.1.0`。 |
+| 2026-11-29 | [`f2de37e`](https://github.com/Queer-l/OneSentence-Studio/commit/f2de37ef6cedb2306c81aa4baaadb94bb72e7d27) | 导入项目初版。 |
+
+后续提交可在 [main 分支提交历史](https://github.com/Queer-l/OneSentence-Studio/commits/main/) 查看。
+
 ## 协作与贡献
 
 在 Issue 或 PR 中说明问题、行为和验证方式。由另一个成员审查改动并记录具体意见。作者处理后由审查人复核，复核通过再合并。
