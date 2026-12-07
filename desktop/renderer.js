@@ -27,6 +27,7 @@ let onlineModel = false;
 let templateRequest = 0;
 let pluginBusy = false;
 let catalog = [];
+let catalogFresh = false;
 let selectedTemplate = null;
 let settingsReady = false;
 let settingsBusy = false;
@@ -56,6 +57,7 @@ function updateForm() {
     : base && !onlineModel ? '请在「我的」启用在线模型后发送。' : '';
   notice.hidden = !notice.textContent;
   button.setAttribute('aria-label', running ? '正在生成' : '发送生成请求');
+  form.setAttribute('aria-busy', String(running));
 }
 
 function showGenerationProgress(panel, turn) {
@@ -147,6 +149,7 @@ async function loadTemplates() {
     if (!ready) feedback('generation-notice', '');
     templates = result.templates;
     templatePackages = result.packages || {};
+    catalogFresh = false;
     ready = true;
     const offline = result.modelMode === 'mock';
     onlineModel = !offline;
@@ -395,6 +398,7 @@ async function refreshPlugins(change) {
       return;
     }
     renderCatalog(result.plugins, result.customTemplates || []);
+    catalogFresh = ready;
     if (change && ready) {
       message = change.enabled ? '已保存启用设置。' : '已停用插件。';
     }
@@ -979,6 +983,12 @@ function storeGameName(filename, name, status) {
   for (const card of document.querySelectorAll('[data-game-filename]')) {
     if (card.dataset.gameFilename === filename) showGameName(card, name);
   }
+  const game = libraryGames.find((entry) => entry.filename === filename);
+  if (game) {
+    game.displayTitle = name;
+    libraryRows.delete(filename);
+    renderLibraryMatches();
+  }
   if (revisionBase(activeTask)?.result.filename === filename) showRevision();
   return true;
 }
@@ -987,6 +997,11 @@ const gamesList = byId('games-list');
 const gameDetails = byId('game-details');
 const gameDetailBody = byId('game-detail-body');
 const gamesEmpty = byId('games-empty');
+const gamesSearch = byId('games-search');
+const gamesSource = byId('games-source');
+const clearGameFilters = byId('clear-games-filters');
+const libraryRows = new Map();
+let libraryGames = [];
 const refreshGamesButton = byId('refresh-games');
 const refreshWorkbenchButton = byId('refresh-workbench-files');
 const workbenchFiles = byId('workbench-files');
@@ -1002,11 +1017,20 @@ function showLibraryGameDate(time, modifiedAt) {
   time.textContent = gameDate.format(modifiedAt);
 }
 
-function libraryGameOrigin(origin, sourceTask) {
+function libraryGameOrigin({ origin, taskName }) {
   return origin
-    ? '任务：' + (sourceTask ? taskTitle(sourceTask) : origin.taskName) +
-      ' · ' + origin.templateName + ' · ' + versionLabel(origin)
+    ? '任务：' + taskName + ' · ' + origin.templateName + ' · ' + versionLabel(origin)
     : '本地 HTML';
+}
+
+function updateCompareButton(detail, game) {
+  const button = detail.querySelector('.game-card-compare');
+  const candidates = game ? comparisonCandidates(game, libraryGames) : [];
+  button.hidden = !candidates.length;
+  button.onclick = button.hidden ? null : () => {
+    const task = tasks.items.find((item) => item.id === game.origin?.taskId);
+    openLibraryComparison(game, candidates, task);
+  };
 }
 
 function openGameDetails(game) {
@@ -1015,10 +1039,20 @@ function openGameDetails(game) {
   bindGameName(detail, game.filename, game.title);
   bindGameCover(detail, game);
   showLibraryGameDate(detail.querySelector('time'), game.modifiedAt);
-  detail.querySelector('.game-detail-origin').textContent = libraryGameOrigin(game.origin, sourceTask);
+  detail.querySelector('.game-detail-origin').textContent = libraryGameOrigin(game);
   detail.querySelector('.game-detail-file').textContent = game.filename;
   const taskButton = detail.querySelector('.game-card-task');
+  const versionsButton = detail.querySelector('.game-card-versions');
+  updateCompareButton(detail, game);
   const status = detail.querySelector('.feedback');
+  versionsButton.hidden = !game.origin?.taskId;
+  versionsButton.addEventListener('click', () => {
+    gamesSource.value = 'task:' + game.origin.taskId;
+    gamesSearch.value = '';
+    renderLibraryMatches();
+    gameDetails.close();
+    gamesSource.focus();
+  });
   taskButton.hidden = !sourceTask;
   taskButton.addEventListener('click', () => {
     activate(byId('tab-generate'));
@@ -1043,6 +1077,32 @@ function openGameDetails(game) {
   gameDetailBody.replaceChildren(detail);
   gameDetails.showModal();
   gameDetails.scrollTop = 0;
+}
+
+function libraryRow(game) {
+  if (libraryRows.has(game.filename)) return libraryRows.get(game.filename);
+  const item = byId('game-row').content.firstElementChild.cloneNode(true);
+  const row = item.firstElementChild;
+  row.dataset.gameFilename = game.filename;
+  showGameName(row, game.displayTitle);
+  showLibraryGameDate(row.querySelector('time'), game.modifiedAt);
+  row.querySelector('.game-row-origin').textContent = libraryGameOrigin(game);
+  if (game.hasCover) {
+    showCoverImage(row.querySelector('.game-card-image'), window.forge.gameCover(game.filename).then(coverDataUrl).catch(() => undefined));
+  }
+  row.addEventListener('click', () => openGameDetails(game));
+  libraryRows.set(game.filename, item);
+  return item;
+}
+
+function renderLibraryMatches() {
+  const matches = filterLibraryGames(libraryGames, gamesSearch.value, gamesSource.value);
+  gamesList.replaceChildren(...matches.map(libraryRow));
+  clearGameFilters.disabled = !gamesSearch.value && !gamesSource.value;
+  gamesEmpty.hidden = matches.length > 0;
+  gamesEmpty.firstElementChild.textContent = libraryGames.length
+    ? '没有符合条件的游戏。试试其他关键词或清除筛选。'
+    : '游戏库为空。生成游戏或将 HTML 文件放入 games 目录。';
 }
 
 async function refreshGames() {
@@ -1077,25 +1137,31 @@ async function refreshGames() {
       saveTasks(undefined, undefined, 'games-status');
       renderConversation();
     }
-    const games = result.games.map((game) => ({ ...game, origin: game.origin ?? savedOrigins.get(game.filename) }));
-    const rows = games.map((game) => {
-      const item = byId('game-row').content.firstElementChild.cloneNode(true);
-      const row = item.firstElementChild;
-      row.dataset.gameFilename = game.filename;
-      showGameName(row, gameNames[game.filename] ?? game.title);
-      showLibraryGameDate(row.querySelector('time'), game.modifiedAt);
-      const sourceTask = game.origin && tasks.items.find((task) => task.id === game.origin.taskId);
-      row.querySelector('.game-row-origin').textContent = libraryGameOrigin(game.origin, sourceTask);
-      if (game.hasCover) {
-        showCoverImage(row.querySelector('.game-card-image'), window.forge.gameCover(game.filename).then(coverDataUrl).catch(() => undefined));
-      }
-      row.addEventListener('click', () => openGameDetails(game));
-      return item;
+    const taskNames = new Map(tasks.items.map((task) => [task.id, taskTitle(task)]));
+    libraryGames = result.games.map((game) => {
+      const origin = game.origin ?? savedOrigins.get(game.filename);
+      return { ...game, origin, displayTitle: gameNames[game.filename] ?? game.title,
+        taskName: taskNames.get(origin?.taskId) ?? origin?.taskName };
     });
-    gamesList.replaceChildren(...rows);
-    renderWorkbenchFiles(games);
-    gamesEmpty.hidden = rows.length > 0;
-    gamesEmpty.firstElementChild.textContent = '游戏库为空。生成游戏或将 HTML 文件放入 games 目录。';
+    const selectedSource = gamesSource.value;
+    gamesSource.length = 2;
+    for (const { value, label } of libraryTaskOptions(libraryGames)) {
+      gamesSource.add(new Option(label, value));
+    }
+    gamesSource.value = selectedSource;
+    if (gamesSource.selectedIndex < 0) gamesSource.value = '';
+    byId('games-filters').hidden = !libraryGames.length;
+    if (!libraryGames.length) {
+      gamesSearch.value = '';
+      gamesSource.value = '';
+    }
+    libraryRows.clear();
+    renderLibraryMatches();
+    if (gameDetails.open) {
+      const detail = gameDetailBody.firstElementChild;
+      updateCompareButton(detail, libraryGames.find((item) => item.filename === detail.dataset.gameFilename));
+    }
+    renderWorkbenchFiles(libraryGames);
     return true;
   } catch {
     if (request !== gamesRequest) return;
@@ -1163,6 +1229,14 @@ async function runLibraryAction(action, status = 'games-status') {
 }
 
 refreshGamesButton.addEventListener('click', refreshGames);
+gamesSearch.addEventListener('input', renderLibraryMatches);
+gamesSource.addEventListener('change', renderLibraryMatches);
+clearGameFilters.addEventListener('click', () => {
+  gamesSearch.value = '';
+  gamesSource.value = '';
+  renderLibraryMatches();
+  gamesSearch.focus();
+});
 byId('close-game-details').addEventListener('click', () => gameDetails.close());
 gameDetails.addEventListener('click', (event) => {
   if (event.target === gameDetails) gameDetails.close();
@@ -1230,7 +1304,7 @@ function activate(tab, focus = false) {
   if (focus) tab.focus();
   if (tab.id !== 'tab-templates' && templateDetails.open) templateDetails.close();
   if (tab.id !== 'tab-games' && gameDetails.open) gameDetails.close();
-  if (tab.id === 'tab-templates') refreshPlugins();
+  if (tab.id === 'tab-templates' && !catalogFresh) refreshPlugins();
   if (tab.id === 'tab-games' || tab.id === 'tab-workbench') refreshGames();
   if (tab.id === 'tab-workbench' && htmlEdit) htmlCodeView?.refresh();
   if (tab.id === 'tab-settings') loadSettings();
@@ -1279,24 +1353,48 @@ function startGameConversation(game, sourceTask) {
 }
 
 function restoreTasks() {
+  const empty = { items: [], activeId: null };
   try {
     const saved = JSON.parse(localStorage.getItem('gameforge.tasks.v1'));
-    if (Array.isArray(saved?.items) && saved.items.length) {
-      for (const task of saved.items) {
-        for (const turn of task.turns) {
-          if (!turn.result) {
-            turn.result = { ok: false, message: '上次生成已中断，可以重新发送。' };
+    if (!saved || !Array.isArray(saved.items)) return empty;
+    const seen = new Set();
+    const items = saved.items.filter((task) => {
+      if (!task || typeof task !== 'object' || Array.isArray(task)) return false;
+      if (typeof task.id !== 'string' || !task.id || task.id.length > 100 || seen.has(task.id)) return false;
+      if (!Array.isArray(task.turns)) return false;
+      seen.add(task.id);
+      task.name = typeof task.name === 'string' ? task.name.slice(0, 80) : '';
+      task.templateId = typeof task.templateId === 'string' ? task.templateId : 'blank';
+      task.draft = typeof task.draft === 'string' ? task.draft : '';
+      if (typeof task.revisionBase !== 'string') delete task.revisionBase;
+      task.turns = task.turns
+        .filter((turn) => turn && typeof turn === 'object' && !Array.isArray(turn) && typeof turn.prompt === 'string')
+        .map((turn) => {
+          let result = turn.result && typeof turn.result === 'object' && !Array.isArray(turn.result)
+            ? turn.result
+            : { ok: false, message: '上次生成已中断，可以重新发送。' };
+          const chatReply = result.chat === true || result.needsHtml === false;
+          const validResult = chatReply ? typeof result.reply === 'string'
+            : typeof result.title === 'string' && typeof result.filename === 'string' && Array.isArray(result.solution);
+          if (result.ok && !validResult) {
+            result = { ok: false, message: '上次生成的记录不完整，可以重新发送。' };
           }
-        }
-      }
-      return saved;
-    }
+          return { ...turn, prompt: turn.prompt.slice(0, 500), result };
+        });
+      return true;
+    });
+    if (!items.length) return empty;
+    const activeId = items.some((task) => task.id === saved.activeId) ? saved.activeId : items[0].id;
+    return { items, activeId };
   } catch {
+    return empty;
   }
-  return { items: [], activeId: null };
 }
 
+let saveTimer;
+
 function saveTasks(items = tasks.items, currentTask = activeTask, status = 'generation-notice') {
+  clearScheduledSave();
   try {
     localStorage.setItem('gameforge.tasks.v1', JSON.stringify({ items, activeId: currentTask?.id ?? null }));
     return true;
@@ -1327,6 +1425,31 @@ function saveStreamReplies(current) {
   streamStore('readwrite', (store) => store.put(current.streamReplies, current.requestId))
     .catch(() => feedback('generation-notice', '无法保存模型输出记录。', true));
 }
+
+function scheduleSaveTasks() {
+  if (saveTimer !== undefined) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = undefined;
+    saveTasks();
+  }, 300);
+}
+
+function clearScheduledSave() {
+  if (saveTimer === undefined) return;
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+}
+
+function flushScheduledSave() {
+  if (saveTimer === undefined) return;
+  clearScheduledSave();
+  saveTasks();
+}
+
+window.addEventListener('pagehide', flushScheduledSave);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushScheduledSave();
+});
 
 function taskTitle(task) {
   if (task.name) return task.name;
@@ -1588,6 +1711,7 @@ async function runResultAction(control, status, action, success = '') {
 const htmlEditor = byId('html-editor-form');
 const htmlEditorName = byId('html-editor-name');
 const htmlEditorSource = byId('html-editor-source');
+const previewHtmlEdit = byId('preview-html-edit');
 const saveHtmlEdit = byId('save-html-edit');
 const overwriteHtmlEdit = byId('overwrite-html-edit');
 const cancelHtmlEdit = byId('cancel-html-edit');
@@ -1732,6 +1856,14 @@ openWorkbenchHtml.addEventListener('click', () => runLibraryAction(
 ));
 htmlEditorName.addEventListener('input', showHtmlDirty);
 htmlEditorSource.addEventListener('input', showHtmlDirty);
+previewHtmlEdit.addEventListener('click', () => {
+  if (!htmlEdit || openingHtml || discardHtmlDialog.open) return;
+  return runResultAction(previewHtmlEdit, byId('html-editor-status'), () => window.forge.previewHtmlEdit({
+    title: htmlEditorName.value.trim(), source: htmlSource(),
+    baseFilename: htmlEdit.baseFilename, library: htmlEdit.library === true,
+    theme: document.documentElement.dataset.theme
+  }));
+});
 htmlEditorTask.addEventListener('click', () => {
   const task = htmlEdit?.task;
   if (!task || !tasks.items.includes(task)) return;
@@ -2103,7 +2235,7 @@ byId('cancel-revision').addEventListener('click', () => {
 
 prompt.addEventListener('input', () => {
   activeTask.draft = prompt.value;
-  saveTasks();
+  scheduleSaveTasks();
   updateForm();
 });
 prompt.addEventListener('keydown', (event) => {

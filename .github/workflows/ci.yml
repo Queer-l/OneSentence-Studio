@@ -29,6 +29,7 @@ jobs:
             engine/**/pom.xml
             plugins/**/pom.xml
       - run: npm.cmd ci
-      - run: npm.cmd run build:engine
       - run: npm.cmd run check
-      - run: npm.cmd test
+      - run: npm.cmd run test:desktop
+      - run: npm.cmd run build:engine
+      - run: npm.cmd run test:engine

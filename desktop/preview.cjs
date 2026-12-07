@@ -37,11 +37,13 @@ function createPreview() {
   isolated.protocol.handle(scheme, async (request) => {
     const preview = current;
     if (!preview || !request.url.startsWith(preview.origin)) return new Response(null, { status: 404 });
-    if (preview.html && request.url === preview.url) {
-      return new Response(preview.html(), { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
-    }
     const pathname = new URL(request.url).pathname;
+    if (pathname === preview.entryPath) {
+      const html = preview.entryHtml();
+      if (html !== undefined) return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+    }
     try {
+      if (!preview.root) throw new Error('No local resource directory');
       const parts = decodeURIComponent(pathname).slice(1).split('/');
       if (parts.some((part) => !part || part.startsWith('.') || /[\\:\x00]/.test(part))) throw new Error('Invalid resource');
       const file = await realpath(resolve(preview.root, ...parts));
@@ -57,8 +59,8 @@ function createPreview() {
     }
   });
 
-  return async (parent, source, title, theme, tuning) => {
-    const root = await realpath(dirname(source));
+  return async (parent, { source, title, theme, tuning, html }) => {
+    const root = source ? await realpath(dirname(source)) : null;
     current?.window.destroy();
     const window = new BrowserWindow({
       parent, show: false, width: 1050, height: 790, minWidth: 620, minHeight: 450,
@@ -71,12 +73,13 @@ function createPreview() {
     });
     const contents = view.webContents;
     const origin = scheme + '://' + randomUUID() + '/';
-    const url = origin + encodeURIComponent(basename(source));
+    const url = origin + (source ? encodeURIComponent(basename(source)) : 'game.html');
     const parameters = tuning?.parameters ?? [];
     let values = Object.fromEntries(parameters.map((parameter) => [parameter.id, parameter.default]));
-    const state = { title, theme, loading: true, issues: [], parameters };
+    const state = { title, theme: theme === 'dark' ? 'dark' : 'light', loading: true, issues: [], parameters };
     let shellReady = false;
     let load = 0;
+    let layoutTimer;
 
     function publish() {
       if (shellReady && !window.isDestroyed()) window.webContents.send('preview:state', state);
@@ -113,7 +116,8 @@ function createPreview() {
       }
     }
 
-    function layout() {
+    function applyLayout() {
+      if (window.isDestroyed()) return;
       const [width, height] = window.getContentSize();
       view.setBounds({
         x: 0, y: toolbarHeight, width: width - (parameters.length ? tuningWidth : 0),
@@ -121,12 +125,23 @@ function createPreview() {
       });
     }
 
-    const preview = { window, root, origin, report, url, html: tuning && (() => tuning.htmlFor(values)) };
+    function layout() {
+      if (layoutTimer !== undefined) return;
+      layoutTimer = setTimeout(() => {
+        layoutTimer = undefined;
+        applyLayout();
+      }, 16);
+      layoutTimer.unref?.();
+    }
+
+    const preview = { window, root, origin, report, entryPath: new URL(url).pathname,
+      entryHtml: () => tuning ? tuning.htmlFor(values) : html };
     current = preview;
     window.setTitle(title + ' · 试玩预览');
     window.contentView.addChildView(view);
     window.on('resize', layout);
     window.on('closed', () => {
+      if (layoutTimer !== undefined) clearTimeout(layoutTimer);
       if (current === preview) current = undefined;
       if (!contents.isDestroyed()) contents.close();
     });
@@ -167,7 +182,7 @@ function createPreview() {
       report('控制台', location + event.message);
     });
     contents.on('render-process-gone', () => report('页面', '游戏进程已退出，请重新加载。'));
-    layout();
+    applyLayout();
     try {
       await window.loadFile(join(__dirname, 'preview.html'));
       shellReady = true;
