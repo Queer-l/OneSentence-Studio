@@ -108,14 +108,21 @@ public final class Main {
                     String prompt = string(request, "prompt", false);
                     String templateId = string(request, "templateId", true);
                     JsonNode previousLevel = request.get("previousLevel");
-                    if (previousLevel != null && !previousLevel.isObject()) {
-                        throw new GenerationException("INVALID_REVISION", "原版本数据格式无效。");
+                    if (previousLevel != null && (!previousLevel.isObject()
+                            || !previousLevel.path("html").isTextual() || previousLevel.path("html").asText().isBlank())) {
+                        throw new GenerationException("INVALID_REVISION", "续改需要提供原版本的 HTML。");
                     }
                     var result = new GameForge(registry, config).generate(prompt, templateId, context(request),
-                            previousLevel, request.path("keepLevel").asBoolean(false), output,
-                            stage -> System.err.println("GAMEFORGE_PROGRESS " + stage.name()));
+                            previousLevel, output,
+                            stage -> System.err.println("GAMEFORGE_PROGRESS " + stage.name()),
+                            delta -> {
+                                if (request.path("streamOutput").asBoolean(false)) {
+                                    System.err.writeBytes(("GAMEFORGE_MODEL_DELTA " + JSON.getNodeFactory()
+                                            .textNode(delta) + "\n").getBytes(StandardCharsets.UTF_8));
+                                }
+                            });
                     ObjectNode value = JSON.valueToTree(result);
-                    value.put("ok", true).put("modelMode", config.modelMode());
+                    value.put("ok", true).put("modelMode", config.modelMode()).put("needsHtml", !result.chat());
                     yield value;
                 }
                 default -> throw new GenerationException("INVALID_REQUEST", "未知操作。");
@@ -146,6 +153,10 @@ public final class Main {
                 if (custom.html() != null) item.put("htmlName", custom.html().name());
             }
         }
+        templates.addObject().put("id", "chat").put("name", "对话模式")
+                .put("description", "与模型自由对话。模型会判断本次输入是否需要生成游戏：需要时生成 HTML，否则只回复对话。")
+                .put("examplePrompt", "你好，请介绍你能做什么。")
+                .put("chat", true).put("onlineOnly", true);
         result.set("warnings", JSON.valueToTree(registry.warnings()));
         result.set("packages", JSON.valueToTree(TemplatePluginPackage.list(plugins)));
         return result;

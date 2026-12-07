@@ -15,24 +15,27 @@ function readTuning(html) {
   const encoded = html.match(manifest)?.[2];
   if (!encoded) return [];
   try {
-    const parameters = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
-    if (!Array.isArray(parameters) || parameters.length > 8) return [];
-    const ids = new Set();
-    for (const parameter of parameters) {
-      if (!parameter || typeof parameter.id !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(parameter.id) ||
-          ids.has(parameter.id) || typeof parameter.label !== 'string' || !parameter.label.trim() ||
-          parameter.label.length > 40 || (parameter.unit !== undefined &&
-            (typeof parameter.unit !== 'string' || parameter.unit.length > 12)) ||
-          !validNumber(parameter.min) || !validNumber(parameter.max) || parameter.min >= parameter.max ||
-          !validNumber(parameter.step, 2_000_000_000) || parameter.step <= 0 ||
-          !onStep(parameter.max, parameter) || !onStep(parameter.default, parameter) ||
-          !['live', 'nextRound'].includes(parameter.apply)) return [];
-      ids.add(parameter.id);
-    }
-    return parameters;
+    return validatedTuning(JSON.parse(Buffer.from(encoded, 'base64').toString('utf8')));
   } catch {
     return [];
   }
+}
+
+function validatedTuning(parameters) {
+  if (!Array.isArray(parameters) || parameters.length > 8) return [];
+  const ids = new Set();
+  for (const parameter of parameters) {
+    if (!parameter || typeof parameter.id !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(parameter.id) ||
+        ids.has(parameter.id) || typeof parameter.label !== 'string' || !parameter.label.trim() ||
+        parameter.label.length > 40 || (parameter.unit !== undefined &&
+          (typeof parameter.unit !== 'string' || parameter.unit.length > 12)) ||
+        !validNumber(parameter.min) || !validNumber(parameter.max) || parameter.min >= parameter.max ||
+        !validNumber(parameter.step, 2_000_000_000) || parameter.step <= 0 ||
+        !onStep(parameter.max, parameter) || !onStep(parameter.default, parameter) ||
+        !['live', 'nextRound'].includes(parameter.apply)) return [];
+    ids.add(parameter.id);
+  }
+  return parameters;
 }
 
 function tuningValues(parameters, input) {
@@ -49,4 +52,4 @@ function tunedHtml(html, parameters, values) {
   return html.replace(manifest, (_match, open, _old, close) => open + data + close);
 }
 
-module.exports = { readTuning, tuningValues, tunedHtml };
+module.exports = { readTuning, validatedTuning, tuningValues, tunedHtml };

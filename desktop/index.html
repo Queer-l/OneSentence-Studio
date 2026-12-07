@@ -11,6 +11,8 @@
   <link rel="stylesheet" href="editor-assets/editor.css">
   <link rel="stylesheet" href="chat.css">
   <script src="editor-assets/editor.js" defer></script>
+  <script src="library-search.js" defer></script>
+  <script src="library-comparison.js" defer></script>
   <script src="renderer.js" defer></script>
 </head>
 <body>
@@ -24,10 +26,7 @@
         <button id="tab-workbench" type="button" role="tab" aria-controls="page-workbench" aria-selected="false" tabindex="-1">工作台</button>
         <button id="tab-settings" type="button" role="tab" aria-controls="page-settings" aria-selected="false" tabindex="-1">我的</button>
       </nav>
-      <div class="topbar-status">
-        <span id="mode" class="mode" role="status">正在连接生成引擎</span>
-        <button id="cancel-generation" class="button secondary" type="button" hidden>取消生成</button>
-      </div>
+      <span id="mode" class="mode" role="status">正在连接生成引擎</span>
     </div>
   </header>
 
@@ -96,10 +95,15 @@
             <span class="chat-reply-icon" aria-hidden="true">✦</span>
             <div class="chat-reply-body">
               <p class="chat-reply-summary"></p>
+              <p class="chat-reply-text" hidden></p>
               <div class="chat-progress" hidden>
                 <ol class="chat-generation-steps" aria-label="生成步骤"></ol>
                 <p class="chat-model-progress" role="status" hidden></p>
-                <p class="chat-generation-time"></p>
+                <div class="chat-stream-replies" hidden></div>
+                <div class="chat-generation-footer">
+                  <p class="chat-generation-time"></p>
+                  <button class="button secondary chat-cancel-generation" type="button" hidden>取消生成</button>
+                </div>
               </div>
               <ul class="chat-issues" hidden></ul>
               <article class="chat-result" hidden>
@@ -269,6 +273,20 @@ mvn -f plugins/grid-maze/pom.xml package</code></pre>
           <button id="open-games" class="button secondary" type="button">打开游戏目录</button>
         </div>
       </header>
+      <div id="games-filters" class="games-filters" role="search" aria-label="游戏库搜索" hidden>
+        <div>
+          <label for="games-search">搜索游戏</label>
+          <input id="games-search" type="search" placeholder="游戏名、任务名或版本，如 迷宫 V2" autocomplete="off" aria-controls="games-list">
+        </div>
+        <div>
+          <label for="games-source">作品来源</label>
+          <select id="games-source" aria-controls="games-list">
+            <option value="">全部来源</option>
+            <option value="local">本地 HTML</option>
+          </select>
+        </div>
+        <button id="clear-games-filters" class="button secondary" type="button" disabled>清除筛选</button>
+      </div>
       <section class="list-scroll" aria-label="游戏列表" tabindex="0">
         <div id="games-list" class="games-list" role="list"></div>
         <div id="games-empty" class="empty" role="status"><p>正在读取游戏库…</p></div>
@@ -313,6 +331,8 @@ mvn -f plugins/grid-maze/pom.xml package</code></pre>
             <button type="button" class="button secondary game-card-chat">启动对话</button>
             <button type="button" class="button secondary game-card-edit">编辑 HTML</button>
             <button type="button" class="button secondary game-card-task" hidden>查看来源任务</button>
+            <button type="button" class="button secondary game-card-versions" hidden>查看同任务版本</button>
+            <button type="button" class="button secondary game-card-compare" aria-haspopup="dialog" aria-controls="game-comparison" hidden>对比版本</button>
             <button type="button" class="button secondary game-card-upload" aria-haspopup="dialog">上传展示图片</button>
             <input class="game-card-cover-file" type="file" accept=".png,.jpg,.jpeg,.webp" hidden>
             <button type="button" class="button secondary rename-game" aria-haspopup="dialog">重命名</button>
@@ -321,6 +341,31 @@ mvn -f plugins/grid-maze/pom.xml package</code></pre>
           <p class="hint feedback" role="status"></p>
         </div>
       </template>
+      <dialog id="game-comparison" class="modal" aria-labelledby="compare-title">
+        <div class="modal-content">
+          <header class="template-guide-header">
+            <h2 id="compare-title">版本对比</h2>
+            <form method="dialog"><button class="button secondary" type="submit">关闭</button></form>
+          </header>
+          <div class="comparison-picker">
+            <label for="compare-other">与哪个作品对比</label>
+            <select id="compare-other" autofocus></select>
+          </div>
+          <table class="comparison-table" aria-label="作品版本对比">
+            <thead><tr><th scope="col">对比项</th>
+              <th scope="col"><span id="compare-left-title"></span><button id="compare-play-left" type="button" class="button secondary">试玩</button></th>
+              <th scope="col"><span id="compare-right-title"></span><button id="compare-play-right" type="button" class="button secondary">试玩</button></th>
+            </tr></thead>
+            <tbody>
+              <tr id="compare-origins"><th scope="row">来源版本</th><td></td><td></td></tr>
+              <tr id="compare-requirements"><th scope="row">生成需求</th><td></td><td></td></tr>
+            </tbody>
+            <tbody><tr><th colspan="3" class="comparison-section">调参值</th></tr></tbody>
+            <tbody id="compare-parameters"></tbody>
+          </table>
+          <p id="compare-status" class="hint feedback" role="status"></p>
+        </div>
+      </dialog>
     </section>
 
     <section id="page-workbench" class="workbench" role="tabpanel" aria-labelledby="tab-workbench" hidden>
@@ -365,6 +410,7 @@ mvn -f plugins/grid-maze/pom.xml package</code></pre>
               <div class="workbench-actions">
                 <button id="html-editor-task" class="button secondary" type="button" hidden>查看任务</button>
                 <button id="cancel-html-edit" class="button secondary" type="button">关闭文件</button>
+                <button id="preview-html-edit" class="button secondary" type="button">试玩当前修改</button>
                 <button id="save-html-edit" class="button primary" type="submit">新建保存</button>
                 <button id="overwrite-html-edit" class="button secondary" type="submit" hidden>覆盖保存</button>
               </div>
@@ -448,6 +494,13 @@ mvn -f plugins/grid-maze/pom.xml package</code></pre>
           <p id="profiles-empty" class="hint">正在读取配置…</p>
           <p id="profile-status" class="hint feedback" role="status"></p>
         </section>
+        <section class="panel appearance-panel" aria-labelledby="logs-title">
+          <div>
+            <h2 id="logs-title">运行日志</h2>
+            <p class="hint">查看模型请求、响应状态和生成错误。</p>
+          </div>
+          <button id="view-logs" class="button secondary" type="button" aria-haspopup="dialog" aria-controls="log-dialog">查看日志</button>
+        </section>
       </div>
       <template id="model-profile-slot">
         <article class="profile-slot" role="listitem">
@@ -471,6 +524,20 @@ mvn -f plugins/grid-maze/pom.xml package</code></pre>
     <button id="task-menu-rename" type="button" role="menuitem" tabindex="-1">重命名</button>
     <button id="task-menu-delete" type="button" role="menuitem" tabindex="-1">删除</button>
   </div>
+  <dialog id="log-dialog" class="modal log-dialog" aria-labelledby="log-title">
+    <div class="modal-content">
+      <header class="template-guide-header">
+        <h2 id="log-title">运行日志</h2>
+        <form method="dialog"><button class="button secondary" type="submit" autofocus>关闭</button></form>
+      </header>
+      <div class="log-toolbar page-actions">
+        <button id="refresh-log" class="button secondary" type="button">刷新</button>
+        <button id="open-log-directory" class="button secondary" type="button">打开日志目录</button>
+      </div>
+      <p id="log-status" class="hint feedback" role="status"></p>
+      <pre id="log-content" class="log-content" aria-label="日志内容" tabindex="0" hidden></pre>
+    </div>
+  </dialog>
   <dialog id="discard-html-dialog" class="modal name-modal" aria-labelledby="discard-html-title">
     <form class="modal-content" method="dialog">
       <h2 id="discard-html-title">放弃未保存的修改？</h2>

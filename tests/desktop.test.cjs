@@ -8,6 +8,7 @@ const {
 } = require('../desktop/config.cjs');
 const { createGameLibrary, createGameVersions } = require('../desktop/games.cjs');
 const { readTuning, tunedHtml, tuningValues } = require('../desktop/tuning.cjs');
+const { filterLibraryGames, libraryTaskOptions } = require('../desktop/library-search.js');
 
 async function temporary(context) {
   const directory = await mkdtemp(join(tmpdir(), 'gameforge-desktop-'));
@@ -108,7 +109,7 @@ test('游戏库发布标题会净化成安全文件名并按修改时间排序',
   const source = (name) => join(directory, '.draft-' + name + '.html');
   for (const [name, title] of [['a', '旧游戏'], ['b', '新游戏']]) {
     await writeFile(source(name), '<!doctype html><html></html>', 'utf8');
-    await library.publish(source(name), title, null, null, null);
+    await library.publish(source(name), title);
   }
   const games = await library.list();
   assert.equal(games.length, 2);
@@ -117,7 +118,7 @@ test('游戏库发布标题会净化成安全文件名并按修改时间排序',
   assert.ok(games[0].modifiedAt >= games[1].modifiedAt);
 
   await writeFile(source('c'), 'x', 'utf8');
-  const path = await library.publish(source('c'), 'a/b:c*?"<>|.html', null, null, null);
+  const path = await library.publish(source('c'), 'a/b:c*?"<>|.html');
   assert.ok(!/[\\/:*?"<>|]/.test(path.slice(directory.length + 1)));
 });
 
@@ -145,31 +146,67 @@ test('游戏库忽略非 HTML 文件', async (context) => {
   assert.deepEqual((await library.list()).map((game) => game.filename), ['game.html']);
 });
 
-test('版本快照记录来源、关卡数据和递增版本号', async (context) => {
+const libraryEditions = [
+  { filename: 'local.html', title: '本地迷宫' },
+  { filename: 'v1.html', title: '夜间迷宫', origin: { taskId: 'a', taskName: '课堂作业', version: 1 } },
+  { filename: 'v2.html', title: '夜间迷宫', displayTitle: 'Moon Gate',
+    origin: { taskId: 'a', taskName: '课堂作业', version: 2 } },
+  { filename: 'other.html', title: '夜间迷宫', origin: { taskId: 'b', taskName: '课堂作业', version: 2 } },
+  { filename: 'v20.html', title: '夜间迷宫', origin: { taskId: 'a', taskName: '课堂作业', version: 20 } }
+];
+
+test('游戏库按展示名、原名和精确版本组合检索，清空后恢复完整列表', () => {
+  assert.deepEqual(filterLibraryGames(libraryEditions, '  moon  V2 '), [libraryEditions[2]]);
+  assert.deepEqual(filterLibraryGames(libraryEditions, '夜间迷宫 V2'), [libraryEditions[2], libraryEditions[3]]);
+  assert.deepEqual(filterLibraryGames(libraryEditions, '课堂作业 V1'), [libraryEditions[1]]);
+  assert.deepEqual(filterLibraryGames(libraryEditions, '未收录'), []);
+  assert.deepEqual(filterLibraryGames(libraryEditions, '  '), libraryEditions);
+});
+
+test('搜索 V2 同时命中完整文件名、标题中的版本词和任务版本，并排除 V20', () => {
+  const local = { filename: '迷宫 V2.html', displayTitle: '夜游' };
+  const renamed = { filename: 'map.html', displayTitle: '迷宫（Ｖ２）' };
+  const generated = { filename: 'generated.html', title: '迷宫', origin: { taskId: 'a', version: 2 } };
+  const games = [local, renamed, generated, { filename: '迷宫 V20.html' }, { filename: 'previewV2.html' }];
+  assert.deepEqual(filterLibraryGames(games, '迷宫 V2.html'), [local]);
+  assert.deepEqual(filterLibraryGames(games, '迷宫 V2'), [local, renamed, generated]);
+  assert.deepEqual(filterLibraryGames(games, 'V2', 'local'), [local, renamed]);
+});
+
+test('同名任务分别筛选，按版本号倒序显示，本地 HTML 可单独查找', () => {
+  const options = libraryTaskOptions(libraryEditions);
+  assert.deepEqual(options.map((option) => option.value).sort(), ['task:a', 'task:b']);
+  assert.equal(new Set(options.map((option) => option.label)).size, 2);
+  assert.deepEqual(filterLibraryGames(libraryEditions, '', 'task:a').map((game) => game.filename),
+    ['v20.html', 'v2.html', 'v1.html']);
+  assert.deepEqual(filterLibraryGames(libraryEditions, 'V2', 'task:b'), [libraryEditions[3]]);
+  assert.deepEqual(filterLibraryGames(libraryEditions, '迷宫', 'local'), [libraryEditions[0]]);
+  assert.deepEqual(filterLibraryGames(libraryEditions, 'V2', 'local'), []);
+});
+
+test('版本记录保存来源和递增版本号，并识别旧版编辑记录', async (context) => {
   const directory = await temporary(context);
   const versions = createGameVersions(directory);
-  const htmlPath = join(directory, 'game.html');
-  const levelPath = join(directory, 'level.json');
-  const level = { title: '密室', tuning: [{ id: 'speed', default: 3 }] };
-  await writeFile(htmlPath, '<!doctype html><html><body></body></html>', 'utf8');
-  await writeFile(levelPath, JSON.stringify(level), 'utf8');
-
-  await versions.record('game--00000000-0000-0000-0000-000000000000.html',
-    { taskId: 'task', taskName: '任务', version: 2 }, levelPath);
   const filename = 'game--00000000-0000-0000-0000-000000000000.html';
-  assert.deepEqual(await versions.origin(filename), { taskId: 'task', taskName: '任务', version: 2 });
-  assert.deepEqual(await versions.revision(filename, htmlPath, '标题'), level);
+  const origin = { taskId: 'task', taskName: '任务', version: 2 };
+  await versions.record(filename, origin);
+  assert.deepEqual(await versions.origin(filename), origin);
+  const oldSnapshot = join(directory, filename, 'level.json');
+  await assert.rejects(readFile(oldSnapshot), { code: 'ENOENT' });
+  assert.equal(await versions.wasEdited(filename, origin), false);
+  await writeFile(oldSnapshot, '{"htmlEdited":true}', 'utf8');
+  assert.equal(await versions.wasEdited(filename, origin), true);
   assert.equal(await versions.nextVersion('task', 1), 3);
   assert.equal(await versions.nextVersion('other', 1), 1);
   assert.equal(await versions.origin('../escape'), null);
   assert.deepEqual(await versions.origins([filename]), [{ taskId: 'task', taskName: '任务', version: 2 }]);
 });
 
-test('版本快照只接受合法文件名', async (context) => {
+test('旧版关卡记录只读取合法文件名', async (context) => {
   const directory = await temporary(context);
   const versions = createGameVersions(directory);
-  assert.equal(await versions.revision('../game.html', join(directory, 'game.html'), '标题'), null);
-  assert.equal(await versions.revision('game.txt', join(directory, 'game.txt'), '标题'), null);
+  assert.equal(await versions.legacyLevel('../game.html'), null);
+  assert.equal(await versions.legacyLevel('game.txt'), null);
 });
 
 const manifestOpen = '&lt;script id=&quot;gameforge-tuning&quot; type=&quot;application/octet-stream&quot;&gt;';

@@ -11,16 +11,18 @@ import java.util.function.Consumer;
 interface GenerationModel {
     record Repair(JsonNode candidate, List<Issue> issues) {}
 
-    default String optimizePrompt(String prompt, TemplateRules rules, String defaults,
-                                  List<String> context, boolean revision) {
-        return prompt;
+    record Optimized(String prompt, boolean needsHtml, String reply) {}
+
+    default Optimized optimizePrompt(String prompt, TemplateRules rules, String defaults,
+                                     List<String> context, JsonNode previousLevel, boolean conversation) {
+        return new Optimized(prompt, true, "");
     }
 
     JsonNode generate(String prompt, TemplateDescriptor template, TemplateRules rules, String defaults, String referenceHtml,
                       List<String> context, JsonNode previousLevel, Repair repair, Duration timeout);
 
-    static GenerationModel from(EngineConfig config, Consumer<GameForge.GenerationStage> progress) {
-        return config.modelMode().equals("mock") ? new Mock() : new OnlineModel(config, progress);
+    static GenerationModel from(EngineConfig config, Consumer<GameForge.GenerationStage> progress, Consumer<String> output) {
+        return config.modelMode().equals("mock") ? new Mock() : new OnlineModel(config, progress, output);
     }
 
     final class Mock implements GenerationModel {
