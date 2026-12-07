@@ -8,7 +8,7 @@
 
 项目范围包括单人原型生成、任务对话、预览诊断、游戏库和玩法插件。本次不实现多人联机、云端同步、关卡编辑器、插件市场、登录权限和数据库部署。
 
-项目仓库见 [OneSentence Studio](https://github.com/Queer-l/OneSentence-Studio)，架构、扩展契约及失败处理见 [系统设计文档](docs/OneSentence-Studio.docx)，本次优化记录见 [优化说明](docs/OPTIMIZATION.md)，游戏库与工作台的易用性改动见 [易用性说明](docs/USABILITY.md)。Windows 发行包的启动和校验步骤见提交目录中的 `release/RELEASE.md`。
+项目仓库见 [OneSentence Studio](https://github.com/Queer-l/OneSentence-Studio)，架构、扩展契约及失败处理见 [系统设计文档](docs/DESIGN.docx)，本次优化记录见 [优化说明](docs/OPTIMIZATION.md)，游戏库与工作台的易用性改动见 [易用性说明](docs/USABILITY.md)。Windows 发行包的启动和校验步骤见提交目录中的 `release/RELEASE.md`。
 
 ## Windows 安装包
 
@@ -84,7 +84,7 @@ npm.cmd start
 
 ## 核心与扩展
 
-核心由 `desktop/` 的 Electron 界面与主进程、`engine/` 的 Java CLI 与生成核心组成；扩展点是 `engine/template-spi/` 中的公开 `GameTemplate` SPI。点击解谜随核心构建，独立扩展是 `plugins/grid-maze/` 的网格迷宫，另有五种小游戏插件。核心与扩展的职责边界、接口和失败处理见[系统设计文档](docs/OneSentence-Studio.docx)的「扩展机制与接口设计」一节。
+核心由 `desktop/` 的 Electron 界面与主进程、`engine/` 的 Java CLI 与生成核心组成；扩展点是 `engine/template-spi/` 中的公开 `GameTemplate` SPI。点击解谜随核心构建，独立扩展是 `plugins/grid-maze/` 的网格迷宫，另有五种小游戏插件。核心与扩展的职责边界、接口和失败处理见[系统设计文档](docs/DESIGN.docx)的「扩展机制与接口设计」一节。
 
 扩展按下面的命令独立构建和打包；把 JAR 放入 `runtime/plugins/` 并在「模板管理」启用即可。引擎每次请求重新读取启用列表，桌面端刷新模板后生效，不需要修改核心源码或重新打包核心。禁用插件后模板列表不再出现该模板；损坏的插件会在模板列表产生告警，其他模板仍可使用。接入前后的对比可用同一条迷宫请求完成：未启用时返回 `TEMPLATE_NOT_FOUND`，启用后返回 HTML 和通关路线。当前模板接口版本 `apiVersion` 为 1，关卡数据版本 `schemaVersion` 为 1；SPI 或 JAR 包格式变更时需要重新构建并验证插件，旧插件不保证跨大版本兼容。
 
@@ -197,4 +197,4 @@ npm.cmd test
 - `plugins/grid-maze/` 存放独立迷宫模板。
 - `plugins/arcade/` 存放五种小游戏玩法及各自的关卡结构和示例。
 - `tests/` 存放桌面单元测试和引擎集成测试；`.github/workflows/ci.yml` 定义 CI。
-- `docs/OneSentence-Studio.docx` 存放系统设计和组员任务分工，`docs/OPTIMIZATION.md` 和 `docs/USABILITY.md` 记录两次改动。当前工程使用已安装的 Maven，命令见本文。
+- `docs/DESIGN.docx` 存放系统设计和组员任务分工，`docs/OPTIMIZATION.md` 和 `docs/USABILITY.md` 记录两次改动。当前工程使用已安装的 Maven，命令见本文。
