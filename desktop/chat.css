@@ -193,6 +193,19 @@ body:has(:is(.chat-workspace, .workbench, .list-page):not([hidden])) {
 .chat-generation-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .chat-cancel-generation { min-height: 30px; padding: .28rem .55rem; font-size: .77rem; color: var(--error-ink); }
 .chat-reply .chat-model-progress { color: var(--accent-text); font-size: .82rem; }
+.chat-stream-replies { display: grid; gap: 6px; min-width: 0; }
+.chat-live-reply { min-width: 0; max-width: 100%; }
+.chat-live-reply summary { cursor: pointer; }
+.chat-live-reply pre {
+  max-height: 12rem;
+  overflow: auto;
+  margin: 5px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--control-line);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .revision-source {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 10px;
   padding: 7px 9px; margin: 0 0 6px; border-radius: 8px; background: var(--tint);

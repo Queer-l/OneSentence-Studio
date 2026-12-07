@@ -14,10 +14,12 @@ let templatePackages = {};
 const generations = new Map();
 const generationStages = ['优化提示词并判断', '生成游戏', '创建 HTML 文件'];
 const generationStageIndex = { optimize: 0, generate: 1, local: 1, export: 2 };
+const replyFormatCodes = new Set(['MODEL_INVALID_RESPONSE', 'MODEL_OUTPUT_TRUNCATED', 'INVALID_GAME_HTML']);
 const modelProgressLabels = {
   model_request: '正在请求模型，等待响应…',
-  model_accepted: '模型服务已响应，等待输出…',
-  model_output: 'AI 正在生成…'
+  model_accepted: 'AI 正在回复，等待输出…',
+  model_output: 'AI 正在回复…',
+  model_repair: '正在自动修复回复格式…'
 };
 const modelOutputIdleMs = 10_000;
 let ready = false;
@@ -28,6 +30,7 @@ let catalog = [];
 let selectedTemplate = null;
 let settingsReady = false;
 let settingsBusy = false;
+let streamHistory;
 
 function taskBusy(task) {
   return Boolean(task) && [...generations.values()].some((item) => item.task.id === task.id);
@@ -62,6 +65,7 @@ function showGenerationProgress(panel, turn) {
   const steps = panel.querySelector('.chat-generation-steps');
   steps.setAttribute('aria-live', turn.result ? 'off' : 'polite');
   const chatOnly = turn.result?.ok && turn.result.needsHtml === false;
+  const replyFormatIssue = replyFormatCodes.has(turn.result?.code);
   const labels = chatOnly ? ['判断结果：普通对话'] : generationStages;
   steps.replaceChildren(...labels.map((label, index) => {
     const step = document.createElement('li');
@@ -69,7 +73,8 @@ function showGenerationProgress(panel, turn) {
     if (index === 0 && status.local) state = '已跳过';
     else if (turn.result?.ok || index < status.stage) state = '已完成';
     else if (index === status.stage) state = turn.result?.code === 'GENERATION_CANCELLED' ? '已取消'
-      : turn.result ? '已停止' : '进行中';
+      : replyFormatIssue ? '回复未通过解析或校验' : turn.result ? '已停止' : '进行中';
+    else if (replyFormatIssue) state = '未执行';
     step.textContent = label + ' · ' + state;
     if (state === '进行中') step.setAttribute('aria-current', 'step');
     return step;
@@ -82,7 +87,9 @@ function showGenerationTime(panel, turn) {
   const elapsed = turn.generation.elapsedMs ?? (current ? performance.now() - current.startedAt : 0);
   const seconds = Math.floor(elapsed / 1000);
   const label = panel.querySelector('.chat-generation-time');
-  label.textContent = (turn.result ? '总耗时 ' : '已用时 ') + Math.floor(seconds / 60) + ' 分 ' + (seconds % 60) + ' 秒';
+  const replyCount = turn.generation.replyCount;
+  const elapsedText = (turn.result ? '总耗时 ' : '已用时 ') + Math.floor(seconds / 60) + ' 分 ' + (seconds % 60) + ' 秒';
+  label.textContent = replyCount === undefined ? elapsedText : elapsedText + ' · 模型回复 ' + replyCount + ' 次';
   const modelLabel = panel.querySelector('.chat-model-progress');
   const cancel = panel.querySelector('.chat-cancel-generation');
   cancel.hidden = !current;
@@ -1279,7 +1286,6 @@ function restoreTasks() {
         for (const turn of task.turns) {
           if (!turn.result) {
             turn.result = { ok: false, message: '上次生成已中断，可以重新发送。' };
-            delete turn.generation;
           }
         }
       }
@@ -1298,6 +1304,28 @@ function saveTasks(items = tasks.items, currentTask = activeTask, status = 'gene
     feedback(status, '无法保存任务到本地。', true);
     return false;
   }
+}
+
+function streamStore(mode, operation) {
+  streamHistory ??= new Promise((resolve, reject) => {
+    const opening = indexedDB.open('gameforge-stream-history', 1);
+    opening.onupgradeneeded = () => opening.result.createObjectStore('replies');
+    opening.onsuccess = () => resolve(opening.result);
+    opening.onerror = () => reject(opening.error);
+  });
+  return streamHistory.then((database) => new Promise((resolve, reject) => {
+    const transaction = database.transaction('replies', mode);
+    const request = operation(transaction.objectStore('replies'));
+    transaction.oncomplete = () => resolve(request?.result);
+    transaction.onabort = () => reject(transaction.error);
+  }));
+}
+
+function saveStreamReplies(current) {
+  if (!current.streamChanged || !tasks.items.includes(current.task)) return;
+  current.streamChanged = false;
+  streamStore('readwrite', (store) => store.put(current.streamReplies, current.requestId))
+    .catch(() => feedback('generation-notice', '无法保存模型输出记录。', true));
 }
 
 function taskTitle(task) {
@@ -1427,10 +1455,25 @@ function renderTurn(turn, task, version) {
   const result = turn.result;
   const progress = node.querySelector('.chat-progress');
   showGenerationProgress(progress, turn);
-  if (!result) {
-    const current = generationFor(turn);
+  const current = generationFor(turn);
+  if (current || result && turn.generation?.requestId) {
+    const replies = progress.querySelector('.chat-stream-replies');
     if (current) {
       current.panel = progress;
+      showStreamReplies(replies, current.streamReplies, current.streamReply);
+    } else {
+      streamStore('readonly', (store) => store.get(turn.generation.requestId))
+        .then((saved) => {
+          if (saved) showStreamReplies(replies, saved, replyFormatCodes.has(result.code) ? saved.at(-1) : undefined);
+        })
+        .catch(() => {
+          replies.textContent = '无法读取模型输出记录。';
+          replies.hidden = false;
+        });
+    }
+  }
+  if (!result) {
+    if (current) {
       progress.querySelector('.chat-cancel-generation').addEventListener('click', () => cancelGeneration(current));
     }
     summary.textContent = turn.templateId === 'chat' ? '正在与模型对话…' : '正在生成游戏…';
@@ -1438,8 +1481,11 @@ function renderTurn(turn, task, version) {
     return node;
   }
   if (!result.ok) {
-    summary.textContent = result.message;
-    summary.classList.add(result.code === 'GENERATION_CANCELLED' ? 'chat-pending' : 'chat-failed');
+    const replyFormatIssue = replyFormatCodes.has(result.code);
+    summary.textContent = replyFormatIssue
+      ? '模型回复无法处理 · ' + result.message
+      : result.message;
+    summary.classList.add(replyFormatIssue || result.code === 'GENERATION_CANCELLED' ? 'chat-pending' : 'chat-failed');
     const issues = node.querySelector('.chat-issues');
     for (const issue of result.issues || []) {
       const item = document.createElement('li');
@@ -1827,6 +1873,12 @@ byId('delete-task-form').addEventListener('submit', (event) => {
   const next = deletingActive ? neighbour : activeTask;
   if (!saveTasks(items, next ?? null, 'delete-task-status')) return;
   tasks.items = items;
+  const requestIds = taskToDelete.turns.map((turn) => turn.generation?.requestId).filter(Boolean);
+  if (requestIds.length) {
+    streamStore('readwrite', (store) => {
+      for (const requestId of requestIds) store.delete(requestId);
+    }).catch(() => feedback('generation-notice', '无法删除模型输出记录。', true));
+  }
   deleteTaskDialog.close();
   if (deletingActive) {
     openTask(next);
@@ -1883,11 +1935,64 @@ byId('show-tasks').addEventListener('click', (event) => {
   event.currentTarget.setAttribute('aria-expanded', String(shown));
 });
 
-window.forge.onGenerationProgress(({ requestId, stage }) => {
+function showStreamReplies(container, replies, activeReply) {
+  container.hidden = replies.length === 0;
+  for (const [index, reply] of replies.entries()) {
+    let details = container.children[index];
+    if (!details) {
+      details = document.createElement('details');
+      details.className = 'chat-live-reply';
+      details.open = reply === activeReply;
+      const summary = document.createElement('summary');
+      summary.textContent = reply.label + ' · 模型输出';
+      const preview = document.createElement('pre');
+      preview.tabIndex = 0;
+      details.append(summary, preview);
+      container.append(details);
+    }
+    const preview = details.lastElementChild;
+    if (preview.textContent === reply.text) continue;
+    const follow = preview.scrollHeight - preview.scrollTop - preview.clientHeight < 24;
+    preview.textContent = reply.text;
+    if (follow) preview.scrollTop = preview.scrollHeight;
+  }
+}
+
+window.forge.onGenerationProgress(({ requestId, stage, delta }) => {
   const current = generations.get(requestId);
-  if (!current || current.cancelling) return;
+  if (!current) return;
   const { turn, panel, task } = current;
+  const visible = panel?.isConnected && task === activeTask;
+  if (stage === 'model_delta' && typeof delta === 'string' && delta) {
+    if (!current.streamReply) {
+      const label = generationStages[turn.generation.stage] ?? '模型回复';
+      current.streamReply = { label: current.modelStatus === 'model_repair' ? label + ' · 自动修复' : label, text: '' };
+      current.streamReplies.push(current.streamReply);
+    }
+    current.streamReply.text += delta;
+    current.streamChanged = true;
+    if (visible && !current.liveReplyFrame) {
+      current.liveReplyFrame = requestAnimationFrame(() => {
+        current.liveReplyFrame = undefined;
+        if (generations.get(requestId) === current && current.panel?.isConnected && task === activeTask) {
+          showStreamReplies(current.panel.querySelector('.chat-stream-replies'), current.streamReplies, current.streamReply);
+        }
+      });
+    }
+    return;
+  }
+  if (stage === 'model_request') {
+    current.streamReply = undefined;
+  }
+  if (stage === 'model_replied') {
+    turn.generation.replyCount += 1;
+    saveStreamReplies(current);
+    if (panel?.isConnected && task === activeTask) showGenerationTime(panel, turn);
+    return;
+  }
+  if (current.cancelling) return;
   if (Object.hasOwn(modelProgressLabels, stage)) {
+    if (current.modelStatus === 'model_repair') return;
     current.modelStatus = stage;
     if (stage === 'model_output') current.lastOutput = performance.now();
     if (panel?.isConnected && task === activeTask) showGenerationTime(panel, turn);
@@ -1947,8 +2052,8 @@ form.addEventListener('submit', async (event) => {
   task.draft = '';
   task.templateId = templateId;
   const requestId = crypto.randomUUID();
-  turn.generation = { stage: -1, requestId };
-  const current = { requestId, task, turn, startedAt: performance.now() };
+  turn.generation = { stage: -1, requestId, replyCount: 0 };
+  const current = { requestId, task, turn, startedAt: performance.now(), streamReplies: [] };
   generations.set(requestId, current);
   prompt.value = '';
   saveTasks();
@@ -1959,6 +2064,7 @@ form.addEventListener('submit', async (event) => {
   byId('chat-messages').append(pending);
   const timer = setInterval(() => {
     if (current.panel?.isConnected) showGenerationTime(current.panel, turn);
+    saveStreamReplies(current);
   }, 1000);
   scrollConversation();
   try {
@@ -1967,6 +2073,7 @@ form.addEventListener('submit', async (event) => {
     turn.result = { ok: false, message: '生成失败，请重试。' };
   } finally {
     clearInterval(timer);
+    saveStreamReplies(current);
     turn.generation.elapsedMs = performance.now() - current.startedAt;
     generations.delete(requestId);
     if (turn.result.code === 'GENERATION_CANCELLED' && !task.draft) task.draft = description;

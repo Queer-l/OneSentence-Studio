@@ -21,8 +21,8 @@ interface GenerationModel {
     JsonNode generate(String prompt, TemplateDescriptor template, TemplateRules rules, String defaults, String referenceHtml,
                       List<String> context, JsonNode previousLevel, Repair repair, Duration timeout);
 
-    static GenerationModel from(EngineConfig config, Consumer<GameForge.GenerationStage> progress) {
-        return config.modelMode().equals("mock") ? new Mock() : new OnlineModel(config, progress);
+    static GenerationModel from(EngineConfig config, Consumer<GameForge.GenerationStage> progress, Consumer<String> output) {
+        return config.modelMode().equals("mock") ? new Mock() : new OnlineModel(config, progress, output);
     }
 
     final class Mock implements GenerationModel {

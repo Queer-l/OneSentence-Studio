@@ -1,8 +1,8 @@
 package com.gameforge.core;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.NullNode;
+import com.fasterxml.jackson.databind.node.TextNode;
 import com.gameforge.spi.ValidationResult;
 import com.gameforge.spi.ValidationResult.Issue;
 import com.networknt.schema.ValidationMessage;
@@ -20,7 +20,9 @@ import java.util.function.Consumer;
 
 public final class GameForge {
     private static final String HTML_REQUIREMENT = "要求生成一个可离线运行的单文件 HTML 游戏。";
-    public enum GenerationStage { OPTIMIZE, GENERATE, LOCAL, EXPORT, MODEL_REQUEST, MODEL_ACCEPTED, MODEL_OUTPUT }
+    public enum GenerationStage {
+        OPTIMIZE, GENERATE, LOCAL, EXPORT, MODEL_REQUEST, MODEL_ACCEPTED, MODEL_OUTPUT, MODEL_REPLIED, MODEL_REPAIR
+    }
 
     public record GeneratedGame(String templateId, String title, String htmlPath, List<String> solution,
                                 boolean chat, String reply) {
@@ -61,16 +63,16 @@ public final class GameForge {
     }
 
     public GeneratedGame generate(String prompt, String templateId, List<String> context, Path directory) {
-        return generate(prompt, templateId, context, null, false, directory);
+        return generate(prompt, templateId, context, null, directory, stage -> {});
     }
 
     public GeneratedGame generate(String prompt, String templateId, List<String> context, JsonNode previousLevel,
-                                  boolean keepLevel, Path directory) {
-        return generate(prompt, templateId, context, previousLevel, keepLevel, directory, stage -> {});
+                                  Path directory, Consumer<GenerationStage> progress) {
+        return generate(prompt, templateId, context, previousLevel, directory, progress, delta -> {});
     }
 
     public GeneratedGame generate(String prompt, String templateId, List<String> context, JsonNode previousLevel,
-                                  boolean keepLevel, Path directory, Consumer<GenerationStage> progress) {
+                                  Path directory, Consumer<GenerationStage> progress, Consumer<String> output) {
         long deadline = System.nanoTime() + Duration.ofMinutes(10).toNanos();
         if (prompt == null || prompt.isBlank() || prompt.length() > 500) {
             throw new GenerationException("INVALID_PROMPT", "请输入 1 至 500 字的游戏描述。");
@@ -96,15 +98,10 @@ public final class GameForge {
         String defaults = custom == null ? "" : custom.definition().defaults();
         var sourceEntry = entry;
         if (online) {
-            if (previousLevel != null && !previousLevel.path("html").isTextual()) {
-                previousLevel = JsonNodeFactory.instance.objectNode()
-                        .put("title", previousLevel.path("title").asText(entry.template().descriptor().name()))
-                        .put("html", render(entry, previousLevel));
-            }
             entry = registry.entries().get(BlankTemplate.ID);
         }
         var descriptor = entry.template().descriptor();
-        GenerationModel model = GenerationModel.from(config, progress);
+        GenerationModel model = GenerationModel.from(config, progress, output);
         String optimizedPrompt = prompt.strip();
         String reply = "";
         if (online) {
@@ -130,10 +127,12 @@ public final class GameForge {
                 level = model.generate(optimizedPrompt, descriptor, rules, defaults, referenceHtml, context,
                         previousLevel, repair, remaining);
             } catch (GenerationException exception) {
-                if (!online || attempt != 0 || !List.of("MODEL_INVALID_RESPONSE", "MODEL_OUTPUT_TRUNCATED").contains(exception.code())) {
+                if (!online || attempt != 0 || !exception.repairableReply()) {
                     throw exception;
                 }
-                repair = new GenerationModel.Repair(NullNode.getInstance(), List.of(new Issue("$", exception.getMessage())));
+                String replyText = exception.modelReply();
+                var candidate = replyText == null ? NullNode.getInstance() : TextNode.valueOf(replyText);
+                repair = new GenerationModel.Repair(candidate, List.of(new Issue("$", exception.getMessage())));
                 continue;
             }
             var messages = entry.schema().validate(level);
@@ -160,7 +159,7 @@ public final class GameForge {
             }
             if (result.valid()) {
                 progress.accept(GenerationStage.EXPORT);
-                var game = export(entry, templateId, level, result, keepLevel, directory);
+                var game = export(entry, templateId, level, result, directory);
                 return new GeneratedGame(game.templateId(), game.title(), game.htmlPath(), game.solution(),
                         false, reply);
             }
@@ -187,7 +186,7 @@ public final class GameForge {
     }
 
     private static GeneratedGame export(TemplateRegistry.Entry entry, String templateId, JsonNode level,
-                                        ValidationResult validation, boolean keepLevel, Path directory) {
+                                        ValidationResult validation, Path directory) {
         var descriptor = entry.template().descriptor();
         String html = render(entry, level);
         if (html == null || html.isBlank() || html.length() > 2_000_000) {
@@ -195,7 +194,6 @@ public final class GameForge {
         }
         try {
             Files.createDirectories(directory);
-            if (keepLevel) Files.writeString(directory.resolve("game.level.json"), level.toString(), StandardCharsets.UTF_8);
             Path temporary = Files.createTempFile(directory, "game-", ".tmp");
             Path file = directory.resolve("game.html");
             try {

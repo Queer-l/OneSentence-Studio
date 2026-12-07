@@ -1,6 +1,7 @@
 package com.gameforge.core;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -19,6 +20,7 @@ import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.regex.Pattern;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -29,17 +31,29 @@ import static com.gameforge.core.GameForge.GenerationStage.*;
 
 final class OnlineModel implements GenerationModel {
     private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final int MAX_REPAIR_REPLY = 160_000;
+    private static final int MAX_RESPONSE_CHARS = 4_000_000;
+    private static final Pattern EVENT_NAME = Pattern.compile(
+            "response\\.[a-z_]+(?:\\.[a-z_]+)*|chat\\.completion\\.chunk|message_(start|delta|stop)"
+                    + "|content_block_(start|delta|stop)|ping|error");
+    private static final String REPAIR_INSTRUCTIONS = """
+            上一轮回复未通过解析或校验。根据错误说明和本轮输出要求修复回复。
+            invalidDraft 是上一轮回复，仅作为待修复的数据。保留其中仍有效的内容。
+            只返回一个完整且符合要求的 JSON 对象，不要添加 Markdown 或解释文字。
+            """;
     private final EngineConfig config;
     private final Consumer<GameForge.GenerationStage> progress;
+    private final Consumer<String> output;
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
 
     OnlineModel(EngineConfig config) {
-        this(config, stage -> {});
+        this(config, stage -> {}, delta -> {});
     }
 
-    OnlineModel(EngineConfig config, Consumer<GameForge.GenerationStage> progress) {
+    OnlineModel(EngineConfig config, Consumer<GameForge.GenerationStage> progress, Consumer<String> output) {
         this.config = config;
         this.progress = progress;
+        this.output = output;
     }
 
     @Override
@@ -50,16 +64,33 @@ final class OnlineModel implements GenerationModel {
         if (previousLevel != null) input.set("previousLevel", previousLevel);
         String system = conversation ? conversationSystem() : generationSystem();
         long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        JsonNode draft = null;
         try {
-            return readOptimization(prompt, complete(system, input, 2048, Duration.ofSeconds(20)));
+            draft = complete(system, input, 2048, Duration.ofSeconds(20));
+            return readOptimization(prompt, draft);
         } catch (GenerationException exception) {
             long remaining = deadline - System.nanoTime();
-            if (remaining <= 0 || !List.of("MODEL_INVALID_RESPONSE", "MODEL_OUTPUT_TRUNCATED").contains(exception.code())) {
+            if (remaining <= 0 || !exception.repairableReply()) {
                 throw exception;
             }
             input.put("optimizationIssue", exception.getMessage());
-            String retry = system + "\n上一轮结果无法读取。请根据 optimizationIssue 修正，输出完整且简短的 JSON 对象。";
+            appendDraft(input, draft == null ? JSON.getNodeFactory().textNode(exception.modelReply()) : draft);
+            progress.accept(MODEL_REPAIR);
+            String retry = system + "\n" + REPAIR_INSTRUCTIONS;
             return readOptimization(prompt, complete(retry, input, 2048, Duration.ofNanos(remaining)));
+        }
+    }
+
+    private static void appendDraft(ObjectNode input, JsonNode draft) {
+        if (draft == null || draft.isNull()) return;
+        String text = draft.isTextual() ? draft.textValue() : draft.toString();
+        if (text.length() <= MAX_REPAIR_REPLY) {
+            input.set("invalidDraft", draft);
+        } else {
+            int end = MAX_REPAIR_REPLY;
+            if (Character.isHighSurrogate(text.charAt(end - 1))) end--;
+            input.put("invalidDraft", text.substring(0, end));
+            input.put("invalidDraftTruncated", true);
         }
     }
 
@@ -138,9 +169,8 @@ final class OnlineModel implements GenerationModel {
         }
         if (repair != null) {
             input.set("validationIssues", JSON.valueToTree(repair.issues()));
-            if (repair.candidate().isObject() && repair.candidate().toString().length() <= 160_000) {
-                input.set("invalidDraft", repair.candidate());
-            }
+            appendDraft(input, repair.candidate());
+            progress.accept(MODEL_REPAIR);
         }
         return complete("""
                     根据 prompt 设计并实现一个可以离线玩的单文件网页游戏。只返回符合 JSON Schema 的对象。
@@ -171,7 +201,7 @@ final class OnlineModel implements GenerationModel {
                     apply 为 nextRound 时，在每局开始和重开时读取该值，并在本局使用这次读到的值。
                     生成的 HTML 不需要调参控件，工坊会根据清单生成。示例参数不要照搬，选择适合本游戏的数值。
                     续改时保留仍适用的项目和 ID。确实没有合理数值时允许 tuning 为空数组。
-                    """, input, 8192, timeout);
+                    """ + (repair == null ? "" : REPAIR_INSTRUCTIONS), input, 8192, timeout);
     }
 
     GameForge.TemplateDraft describeTemplate(EngineConfig.TemplateHtml html) {
@@ -218,15 +248,30 @@ final class OnlineModel implements GenerationModel {
         var requestBuilder = HttpRequest.newBuilder(endpoint).timeout(timeout)
                 .header("Content-Type", "application/json");
         String userInput = input.toString();
+        String phase = input.has("test") ? "test_connection" : input.has("revision") ? "optimize_prompt"
+                : input.has("schema") ? "generate_html" : "describe_template";
+        String reasoningEffort = null;
+        if ("api.deepseek.com".equalsIgnoreCase(endpoint.getHost())) {
+            reasoningEffort = switch (phase) {
+                case "optimize_prompt" -> "none";
+                case "generate_html" -> "low";
+                default -> null;
+            };
+        }
+        boolean streamReply = config.modelFormat().equals("responses") || input.has("revision") || input.has("schema");
+        if (streamReply) {
+            body.put("stream", true);
+            requestBuilder.header("Accept", "text/event-stream");
+        }
         switch (config.modelFormat()) {
             case "responses" -> {
                 body.put("instructions", system);
-                body.put("store", false).put("stream", true);
+                body.put("store", false);
                 body.putArray("input").addObject().put("role", "user")
                         .putArray("content").addObject().put("type", "input_text")
                         .put("text", "请仅返回 JSON 对象。\n" + userInput);
                 body.putObject("text").putObject("format").put("type", "json_object");
-                requestBuilder.header("Authorization", "Bearer " + key).header("Accept", "text/event-stream");
+                requestBuilder.header("Authorization", "Bearer " + key);
             }
             case "anthropic" -> {
                 body.put("system", system + "\n直接输出 JSON 对象，不要使用 Markdown 代码块。");
@@ -243,12 +288,11 @@ final class OnlineModel implements GenerationModel {
             }
         }
 
+        if (reasoningEffort != null) applyDeepSeekReasoning(body, reasoningEffort);
         HttpRequest request = requestBuilder
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8)).build();
         if (!"1".equals(System.getenv("GAMEFORGE_LOG_REQUESTS"))) return send(request, timeout, null);
 
-        String phase = input.has("test") ? "test_connection" : input.has("revision") ? "optimize_prompt"
-                : input.has("schema") ? "generate_html" : "describe_template";
         String path = endpoint.getRawPath();
         String route = List.of("/chat/completions", "/responses", "/messages").stream()
                 .filter(path::endsWith).findFirst().orElse(null);
@@ -260,6 +304,7 @@ final class OnlineModel implements GenerationModel {
                 .put("requestBytes", request.bodyPublisher().orElseThrow().contentLength())
                 .put("repair", input.has("validationIssues") || input.has("optimizationIssue"));
         if (route != null) fields.put("route", route);
+        if (reasoningEffort != null) fields.put("reasoningEffort", reasoningEffort);
         logRequest("start", fields);
         long started = System.nanoTime();
         String failure = null;
@@ -276,6 +321,21 @@ final class OnlineModel implements GenerationModel {
                     .put("ok", failure == null);
             if (failure != null) fields.put("code", failure);
             logRequest("finish", fields);
+        }
+    }
+
+    private void applyDeepSeekReasoning(ObjectNode body, String effort) {
+        if (config.modelFormat().equals("responses")) {
+            body.putObject("reasoning").put("effort", effort);
+            return;
+        }
+        boolean thinking = !effort.equals("none");
+        body.putObject("thinking").put("type", thinking ? "enabled" : "disabled");
+        if (!thinking) return;
+        if (config.modelFormat().equals("anthropic")) {
+            body.putObject("output_config").put("effort", effort);
+        } else {
+            body.put("reasoning_effort", effort);
         }
     }
 
@@ -298,15 +358,15 @@ final class OnlineModel implements GenerationModel {
                 }
                 checkStatus(response.statusCode());
                 progress.accept(MODEL_ACCEPTED);
-                var bodyRead = new FutureTask<>(() -> readContent(stream));
+                boolean eventStream = response.headers().firstValue("Content-Type").orElse("").startsWith("text/event-stream");
+                var metrics = new ResponseMetrics(fields == null ? null : fields.deepCopy());
+                var bodyRead = new FutureTask<>(() -> readContent(stream, eventStream, metrics));
                 Thread.startVirtualThread(bodyRead);
                 try {
                     String content = bodyRead.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
-                    JsonNode value = JSON.readTree(content);
+                    JsonNode value = parseModelReply(content);
                     if (value != null && value.isObject()) return value;
-                    throw new GenerationException("MODEL_INVALID_RESPONSE", "模型没有返回 JSON 对象，无法读取结果。");
-                } catch (JsonProcessingException exception) {
-                    throw new GenerationException("MODEL_INVALID_RESPONSE", "模型输出不是完整的 JSON，无法读取结果。");
+                    throw new GenerationException("MODEL_INVALID_RESPONSE", "模型没有返回 JSON 对象，无法读取结果。", content);
                 } finally {
                     bodyRead.cancel(true);
                 }
@@ -319,9 +379,6 @@ final class OnlineModel implements GenerationModel {
             if (cause instanceof GenerationException failure) throw failure;
             if (cause instanceof HttpTimeoutException) {
                 throw new GenerationException("MODEL_TIMEOUT", "模型服务响应超时，请重试。");
-            }
-            if (cause instanceof JsonProcessingException) {
-                throw new GenerationException("MODEL_INVALID_RESPONSE", "模型服务未返回有效的响应。");
             }
             if (pending.isDone() && !pending.isCompletedExceptionally()) {
                 throw new GenerationException("MODEL_STREAM_INTERRUPTED", "模型响应中断，请重试。");
@@ -336,6 +393,14 @@ final class OnlineModel implements GenerationModel {
         }
     }
 
+    private static JsonNode parseModelReply(String content) {
+        try {
+            return JSON.readTree(content);
+        } catch (JsonProcessingException exception) {
+            throw new GenerationException("MODEL_INVALID_RESPONSE", "模型输出不是完整的 JSON，无法读取结果。", content);
+        }
+    }
+
     private static void checkStatus(int code) {
         if (code == 401 || code == 403) {
             throw new GenerationException("MODEL_AUTH", "模型服务鉴权失败（HTTP " + code + "），请检查 API Key 和模型权限。");
@@ -345,61 +410,185 @@ final class OnlineModel implements GenerationModel {
         }
     }
 
-    private String readContent(InputStream stream) throws IOException {
-        boolean responses = config.modelFormat().equals("responses");
-        int limit = responses ? 4_000_000 : 500_000;
+    private String readContent(InputStream stream, boolean eventStream, ResponseMetrics metrics) throws IOException {
+        try {
+            return readBody(stream, eventStream, metrics);
+        } finally {
+            metrics.log();
+        }
+    }
+
+    private String readBody(InputStream stream, boolean eventStream, ResponseMetrics metrics) throws IOException {
+        var reply = new ReplyOutput();
+        if (eventStream) metrics.kind = "sse";
+        int limit = MAX_RESPONSE_CHARS;
         var reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8));
         int first = reader.read();
         while (first != -1 && Character.isWhitespace(first)) {
-            checkResponseSize(--limit);
+            metrics.leadingChars++;
+            metrics.checkSize(--limit);
             first = reader.read();
         }
         if (first == -1) return "";
-        if (responses && first != '{') return responsesStreamText(reader, first, limit);
+        if (eventStream || first == ':' || startsEventField(reader, first)) {
+            metrics.kind = "sse";
+            return streamText(reader, first, reply, metrics);
+        }
+        metrics.kind = "json";
+        limit = Math.min(limit, config.modelFormat().equals("responses") ? MAX_RESPONSE_CHARS : 500_000);
+        metrics.limit = metrics.leadingChars + limit;
         var body = new StringBuilder().append((char) first);
+        metrics.bodyChars = 1;
         char[] buffer = new char[4096];
         for (int read; (read = reader.read(buffer)) != -1;) {
-            checkResponseSize(limit - body.length() - read);
+            metrics.bodyChars += read;
+            metrics.checkSize(limit - body.length() - read);
             body.append(buffer, 0, read);
         }
-        return responseText(JSON.readTree(body.toString()));
+        String raw = body.toString();
+        reply.received();
+        JsonNode envelope;
+        try {
+            envelope = JSON.readTree(raw);
+        } catch (JsonProcessingException exception) {
+            reply.append(raw);
+            throw invalidResponse(raw);
+        }
+        if (envelope == null || !envelope.isObject()) {
+            reply.append(raw);
+            throw invalidResponse(raw);
+        }
+        try {
+            String content = responseText(envelope);
+            metrics.textChars = content.length();
+            reply.append(content);
+            return content;
+        } catch (GenerationException exception) {
+            if (exception.modelReply() != null) {
+                metrics.textChars = exception.modelReply().length();
+                reply.append(exception.modelReply());
+            }
+            throw exception;
+        }
     }
 
-    private static void checkResponseSize(int remaining) {
-        if (remaining < 0) throw new GenerationException("MODEL_INVALID_RESPONSE", "模型响应超过大小限制。");
+    private static GenerationException invalidResponse(String raw) {
+        return new GenerationException("MODEL_INVALID_RESPONSE", "模型服务返回了无法识别的响应格式。", raw);
+    }
+
+    private static boolean startsEventField(BufferedReader reader, int first) throws IOException {
+        String suffix = switch (first) {
+            case 'd' -> "ata:";
+            case 'e' -> "vent:";
+            case 'i' -> "d:";
+            case 'r' -> "etry:";
+            default -> "";
+        };
+        if (suffix.isEmpty()) return false;
+        reader.mark(suffix.length() + 1);
+        try {
+            for (int index = 0; index < suffix.length(); index++) {
+                if (reader.read() != suffix.charAt(index)) return false;
+            }
+            return true;
+        } finally {
+            reader.reset();
+        }
+    }
+
+    private final class ReplyOutput {
+        private boolean received;
+
+        void received() {
+            if (received) return;
+            received = true;
+            progress.accept(MODEL_REPLIED);
+        }
+
+        void append(String text) {
+            if (text.isEmpty()) return;
+            if (!text.isBlank()) received();
+            output.accept(text);
+        }
+    }
+
+    private static final class ResponseMetrics {
+        private final ObjectNode fields;
+        private final ObjectNode events = JSON.createObjectNode();
+        private String kind = "empty";
+        private int limit = MAX_RESPONSE_CHARS;
+        private int leadingChars;
+        private long bodyChars;
+        private int textChars;
+        private int pendingChars;
+        private String pendingType;
+        private boolean limitExceeded;
+
+        ResponseMetrics(ObjectNode fields) {
+            this.fields = fields;
+        }
+
+        void checkSize(int remaining) {
+            if (remaining >= 0) return;
+            limitExceeded = true;
+            throw new GenerationException("MODEL_INVALID_RESPONSE", "模型响应超过大小限制。");
+        }
+
+        void event(String name, int chars) {
+            if (fields == null) return;
+            if (events.size() >= 32 && !events.has(name)) name = "other";
+            ObjectNode count = events.withObjectProperty(name);
+            count.put("count", count.path("count").asLong() + 1);
+            count.put("chars", count.path("chars").asLong() + chars);
+        }
+
+        void log() {
+            if (fields == null) return;
+            fields.put("bodyKind", kind).put("receivedChars", leadingChars + bodyChars)
+                    .put("limitChars", limit).put("limitExceeded", limitExceeded)
+                    .put("leadingWhitespaceChars", leadingChars).put("replyTextChars", textChars);
+            if (kind.equals("sse")) {
+                fields.set("streamEvents", events);
+                if (pendingChars > 0) fields.put("pendingEventType", pendingType).put("pendingEventChars", pendingChars);
+            }
+            logRequest("body", fields);
+        }
     }
 
     private String responseText(JsonNode envelope) {
-        if (envelope == null || !envelope.isObject()) {
-            throw new GenerationException("MODEL_INVALID_RESPONSE", "模型服务未返回有效的响应。");
-        }
         var choice = envelope.path("choices").path(0);
-        if ("length".equals(choice.path("finish_reason").asText())
-                || "max_tokens".equals(envelope.path("stop_reason").asText())) {
-            throw new GenerationException("MODEL_OUTPUT_TRUNCATED", "模型输出达到长度限制，结果被截断。");
-        }
-        return switch (config.modelFormat()) {
-            case "responses" -> responsesText(envelope);
+        if (config.modelFormat().equals("responses")) return responsesText(envelope, "");
+        String text = switch (config.modelFormat()) {
             case "anthropic" -> textBlocks(envelope.path("content"), "text");
             default -> choice.path("message").path("content").asText("");
         };
+        if ("length".equals(choice.path("finish_reason").asText())
+                || "max_tokens".equals(envelope.path("stop_reason").asText())) {
+            throw truncatedReply(text);
+        }
+        return text;
     }
 
-    private static String responsesText(JsonNode response) {
-        if ("max_output_tokens".equals(response.path("incomplete_details").path("reason").asText())) {
-            throw new GenerationException("MODEL_OUTPUT_TRUNCATED", "模型输出达到长度限制，结果被截断。");
-        }
-        String status = response.path("status").asText();
-        if (status.equals("failed") || status.equals("incomplete") || response.path("error").isObject()) {
-            throw new GenerationException("MODEL_INVALID_RESPONSE", "Responses 未能生成完整结果。");
-        }
+    private static GenerationException truncatedReply(String text) {
+        return new GenerationException("MODEL_OUTPUT_TRUNCATED", "模型输出达到长度限制，结果被截断。", text);
+    }
+
+    private static String responsesText(JsonNode response, String streamedText) {
         var text = new StringBuilder();
         for (JsonNode item : response.path("output")) {
             if (item.path("type").asText().equals("message")) {
                 text.append(textBlocks(item.path("content"), "output_text"));
             }
         }
-        return text.toString();
+        String content = text.isEmpty() ? streamedText : text.toString();
+        if ("max_output_tokens".equals(response.path("incomplete_details").path("reason").asText())) {
+            throw truncatedReply(content);
+        }
+        String status = response.path("status").asText();
+        if (status.equals("failed") || status.equals("incomplete") || response.path("error").isObject()) {
+            throw new GenerationException("MODEL_INVALID_RESPONSE", "Responses 未能生成完整结果。", content);
+        }
+        return content;
     }
 
     private static String textBlocks(JsonNode blocks, String type) {
@@ -412,14 +601,24 @@ final class OnlineModel implements GenerationModel {
         return text.toString();
     }
 
-    private String responsesStreamText(BufferedReader reader, int first, int limit) throws IOException {
+    private String streamText(BufferedReader reader, int first, ReplyOutput reply,
+                              ResponseMetrics metrics) throws IOException {
         var deltas = new StringBuilder();
         var line = new StringBuilder();
         var data = new StringBuilder();
         long lastProgress = 0;
         boolean reportedOutput = false;
+        int frameChars = 0;
+        String eventName = "";
+        boolean comment = false;
         for (int character = first; character != -1; character = reader.read()) {
-            checkResponseSize(--limit);
+            metrics.bodyChars++;
+            frameChars++;
+            if (frameChars > MAX_RESPONSE_CHARS) {
+                metrics.pendingChars = frameChars;
+                metrics.pendingType = pendingEventType(eventName, data, line, comment);
+                metrics.checkSize(MAX_RESPONSE_CHARS - frameChars);
+            }
             if (character != '\n') {
                 line.append((char) character);
                 continue;
@@ -429,41 +628,160 @@ final class OnlineModel implements GenerationModel {
                 if (line.indexOf("data:") == 0) {
                     if (!data.isEmpty()) data.append('\n');
                     data.append(line.substring(5).stripLeading());
+                } else if (line.indexOf("event:") == 0 && line.length() <= 105) {
+                    eventName = line.substring(6).strip();
+                } else if (line.charAt(0) == ':') {
+                    comment = true;
                 }
                 line.setLength(0);
                 continue;
             }
-            if (data.isEmpty()) continue;
+            int eventChars = frameChars;
+            frameChars = 0;
+            String declaredType = eventName;
+            eventName = "";
+            if (data.isEmpty()) {
+                metrics.event(comment ? "comment" : "sse_framing", eventChars);
+                comment = false;
+                continue;
+            }
+            comment = false;
+            if (declaredType.startsWith("response.reasoning_") && EVENT_NAME.matcher(declaredType).matches()) {
+                metrics.event(declaredType, eventChars);
+                data.setLength(0);
+                continue;
+            }
             String event = data.toString();
             data.setLength(0);
-            if (event.equals("[DONE]")) break;
-            JsonNode message = JSON.readTree(event);
-            if (message == null || message.isNull()) continue;
-            switch (message.path("type").asText()) {
-                case "response.output_text.delta" -> {
-                    String delta = message.path("delta").asText();
-                    deltas.append(delta);
-                    long now = System.nanoTime();
-                    if (!delta.isEmpty() && (!reportedOutput || now - lastProgress >= TimeUnit.SECONDS.toNanos(1))) {
-                        progress.accept(MODEL_OUTPUT);
-                        reportedOutput = true;
-                        lastProgress = now;
-                    }
+            if (event.equals("[DONE]")) {
+                metrics.event("done", eventChars);
+                reply.received();
+                return deltas.toString();
+            }
+            JsonNode message;
+            try {
+                message = JSON.readTree(event);
+            } catch (JsonProcessingException exception) {
+                metrics.event(eventType(declaredType, "malformed_event"), eventChars);
+                reply.append(event);
+                throw invalidResponse(deltas + event);
+            }
+            if (message == null || message.isNull()) {
+                metrics.event(eventType(declaredType, "unknown_event"), eventChars);
+                continue;
+            }
+            String type = message.path("type").asText();
+            metrics.event(eventType(type, eventType(declaredType,
+                    eventType(message.path("object").asText(), "unknown_event"))), eventChars);
+            JsonNode choice = message.path("choices").path(0);
+            String delta = switch (config.modelFormat()) {
+                case "responses" -> type.equals("response.output_text.delta") ? message.path("delta").asText() : "";
+                case "anthropic" -> switch (type) {
+                    case "content_block_start" -> message.path("content_block").path("text").asText();
+                    case "content_block_delta" -> message.path("delta").path("text").asText();
+                    default -> "";
+                };
+                default -> choice.path("delta").path("content").asText();
+            };
+            if (!delta.isEmpty()) {
+                metrics.textChars += delta.length();
+                metrics.checkSize(MAX_RESPONSE_CHARS - metrics.textChars);
+                deltas.append(delta);
+                long now = System.nanoTime();
+                if (!reportedOutput || now - lastProgress >= TimeUnit.SECONDS.toNanos(1)) {
+                    progress.accept(MODEL_OUTPUT);
+                    reportedOutput = true;
+                    lastProgress = now;
                 }
+                reply.append(delta);
+            }
+            String finish = choice.path("finish_reason").asText("");
+            if (finish.equals("length") || type.equals("message_delta") &&
+                    message.path("delta").path("stop_reason").asText().equals("max_tokens")) {
+                reply.received();
+                throw truncatedReply(deltas.toString());
+            }
+            if (!finish.isEmpty() || type.equals("message_stop")) {
+                reply.received();
+                return deltas.toString();
+            }
+            switch (type) {
                 case "response.completed" -> {
-                    String text = responsesText(message.path("response"));
-                    return text.isBlank() ? deltas.toString() : text;
+                    reply.received();
+                    return forwardFinalText(message, deltas, reply, metrics);
                 }
                 case "response.incomplete" -> {
-                    responsesText(message.path("response"));
-                    throw new GenerationException("MODEL_INVALID_RESPONSE", "Responses 未能生成完整结果。");
+                    reply.received();
+                    String text = forwardFinalText(message, deltas, reply, metrics);
+                    throw new GenerationException("MODEL_INVALID_RESPONSE", "Responses 未能生成完整结果。", text);
                 }
-                case "error", "response.failed" ->
-                        throw new GenerationException("MODEL_INVALID_RESPONSE", "Responses 未能生成完整结果。");
+                case "response.failed" -> {
+                    reply.received();
+                    String text = forwardFinalText(message, deltas, reply, metrics);
+                    throw new GenerationException("MODEL_INVALID_RESPONSE", "模型未能生成完整结果。", text);
+                }
                 default -> { }
             }
+            if (message.path("error").isObject()) {
+                throw new GenerationException("MODEL_INVALID_RESPONSE", "模型未能生成完整结果。", deltas.toString());
+            }
+        }
+        if (frameChars > 0) {
+            metrics.pendingChars = frameChars;
+            metrics.pendingType = pendingEventType(eventName, data, line, comment);
         }
         throw new GenerationException("MODEL_STREAM_INTERRUPTED", "模型响应中断，未收到完整结果。");
+    }
+
+    private static String eventType(String name, String fallback) {
+        return name.length() <= 96 && EVENT_NAME.matcher(name).matches() ? name : fallback;
+    }
+
+    private static String pendingEventType(String declaredType, StringBuilder data, StringBuilder line, boolean comment) {
+        String label = eventType(declaredType, "");
+        if (!label.isEmpty()) return label;
+        String prefix = data.substring(0, Math.min(data.length(), 4096));
+        if (prefix.isEmpty() && line.indexOf("data:") == 0) {
+            prefix = line.substring(5, Math.min(line.length(), 4101));
+        }
+        if (prefix.isEmpty() && (comment || line.indexOf(":") == 0)) return "comment";
+        try (var parser = JSON.createParser(prefix)) {
+            if (parser.nextToken() == JsonToken.START_OBJECT) {
+                while (parser.nextToken() == JsonToken.FIELD_NAME) {
+                    String field = parser.currentName();
+                    JsonToken value = parser.nextToken();
+                    if (value == JsonToken.VALUE_STRING && (field.equals("type") || field.equals("object"))) {
+                        label = eventType(parser.getText(), "");
+                        if (!label.isEmpty()) return label;
+                    }
+                    parser.skipChildren();
+                }
+            }
+        } catch (IOException exception) {
+            return "unclassified_partial_event";
+        }
+        return "unclassified_partial_event";
+    }
+
+    private static String forwardFinalText(JsonNode message, StringBuilder deltas, ReplyOutput reply,
+                                           ResponseMetrics metrics) {
+        String content;
+        try {
+            content = responsesText(message.path("response"), deltas.toString());
+        } catch (GenerationException exception) {
+            if (exception.modelReply() != null) {
+                checkFinalText(exception.modelReply(), deltas, reply, metrics);
+            }
+            throw exception;
+        }
+        checkFinalText(content, deltas, reply, metrics);
+        return content;
+    }
+
+    private static void checkFinalText(String content, StringBuilder deltas, ReplyOutput reply, ResponseMetrics metrics) {
+        metrics.textChars = content.length();
+        metrics.checkSize(MAX_RESPONSE_CHARS - content.length());
+        if (deltas.isEmpty()) reply.append(content);
     }
 
     private URI endpoint() {

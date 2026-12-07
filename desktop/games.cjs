@@ -1,5 +1,5 @@
 const { createHash, randomUUID } = require('node:crypto');
-const { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } = require('node:fs/promises');
+const { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { replaceFile } = require('./config.cjs');
 
@@ -10,17 +10,22 @@ const maxCoverBytes = 1024 * 1024;
 const sandboxFrame = /<body><iframe title="[^"]*" sandbox="allow-scripts" srcdoc="([^"]*)"><\/iframe><\/body>/;
 const htmlEntities = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"' };
 
-function readEditSource(html, level) {
-  const frame = sandboxFrame.exec(html);
-  const source = level?.html;
-  if (!frame || typeof source !== 'string') return { source: html, render: (edited) => edited };
-  const tail = escapeHtml(stripDoctype(source));
-  if (!tail || !frame[1].endsWith(tail)) return { source: html, render: (edited) => edited };
+const sandboxHead = /^<!doctype html>\n<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="[^"\n]*">\n/;
+const tuningBootstrap = /^<script id="gameforge-tuning" type="application\/octet-stream">[A-Za-z0-9+/=]+<\/script>\s*<script>\(\(\) => \{[\s\S]*?\}\)\(\);<\/script>\n/;
 
-  const end = frame.index + frame[0].indexOf(' srcdoc="') + ' srcdoc="'.length + frame[1].length;
+function readEditSource(html) {
+  const frame = sandboxFrame.exec(html);
+  const document = frame?.[1].replace(/&(?:amp|lt|gt|quot);/g, (entity) => htmlEntities[entity]);
+  const head = document?.match(sandboxHead)?.[0];
+  if (!head) return { source: html.replace(/^\uFEFF/, ''), render: (edited) => edited };
+
+  const body = document.slice(head.length);
+  const tuning = body.match(tuningBootstrap)?.[0] ?? '';
+  const start = frame.index + frame[0].indexOf(' srcdoc="') + ' srcdoc="'.length;
+  const end = start + frame[1].length;
   return {
-    source,
-    render: (edited) => html.slice(0, end - tail.length) + escapeHtml(stripDoctype(edited)) + html.slice(end)
+    source: '<!doctype html>' + body.slice(tuning.length),
+    render: (edited) => html.slice(0, start) + escapeHtml(head + tuning + stripDoctype(edited)) + html.slice(end)
   };
 }
 
@@ -58,62 +63,37 @@ async function readJson(path) {
 }
 
 function createGameVersions(directory) {
-  function level(filename) {
-    return validFilename(filename) ? readJson(join(directory, filename, 'level.json')) : null;
-  }
-
-  async function record(filename, origin, levelFile) {
+  async function record(filename, origin) {
     const target = join(directory, filename);
     await mkdir(directory, { recursive: true });
     const staging = await mkdtemp(join(directory, '.pending-'));
     try {
       await writeFile(join(staging, 'origin.json'), JSON.stringify(origin), 'utf8');
-      if (levelFile) await rename(levelFile, join(staging, 'level.json'));
       await rename(staging, target);
     } finally {
       await rm(staging, { recursive: true, force: true });
     }
   }
 
-  async function replaceHtml(filename, path, output, levelFile, staging) {
-    const target = join(directory, filename);
-    const snapshot = join(target, 'level.json');
-    const backup = join(staging, 'previous.level.json');
-    const previous = await regularFile(snapshot);
-    if (previous) await copyFile(snapshot, backup);
-    await mkdir(target, { recursive: true });
-    await replaceFile(levelFile, snapshot);
+  async function replaceHtml(filename, path, output, origin, staging) {
+    if (!origin) return replaceFile(output, path);
+    const metadata = join(directory, filename, 'origin.json');
+    const update = join(staging, 'origin.json');
+    await writeFile(update, JSON.stringify({ ...origin, htmlEdited: true }), 'utf8');
+    await replaceFile(update, metadata);
     try {
       await replaceFile(output, path);
     } catch (error) {
-      if (previous) await replaceFile(backup, snapshot);
-      else await rm(snapshot, { force: true });
+      await writeFile(update, JSON.stringify(origin), 'utf8');
+      await replaceFile(update, metadata);
       throw error;
     }
   }
 
-  async function revision(filename, path, title) {
-    if (!validFilename(filename)) return null;
-    const info = await regularFile(path);
-    if (!info || info.size > 8 * maximumRevision) return null;
-    const html = await readFile(path, 'utf8');
-    const sandbox = html.match(sandboxFrame);
-    const stored = await level(filename);
-    if (stored?.htmlEdited || stored?.tuning?.length || stored?.html === html.replace(/^\uFEFF/, '')) return stored;
-    if (sandbox) {
-      const original = sandbox[1].replace(/&(?:amp|lt|gt|quot);/g, (entity) => htmlEntities[entity])
-        .replace(/\n<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy"[^\n]*>\n/, '\n');
-      if (!stored || original.includes('window.gameForgeLevel = JSON.parse')) return { title, html: original };
-    }
-    if (stored) return stored;
-    const encoded = html.match(/<script id="level" type="application\/octet-stream">([A-Za-z0-9+/=]+)<\/script>/)?.[1];
-    if (!encoded) return null;
-    try {
-      const level = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
-      return level && typeof level === 'object' && !Array.isArray(level) ? level : null;
-    } catch {
-      return null;
-    }
+  async function wasEdited(filename, origin) {
+    if (!validFilename(filename)) return false;
+    return origin?.htmlEdited === true ||
+      (await readJson(join(directory, filename, 'level.json')))?.htmlEdited === true;
   }
 
   async function nextVersion(taskId, minimum) {
@@ -138,8 +118,7 @@ function createGameVersions(directory) {
   return {
     record,
     replaceHtml,
-    level,
-    revision,
+    wasEdited,
     nextVersion,
     origin: (filename) => validFilename(filename) ? readJson(join(directory, filename, 'origin.json')) : null,
     remove: (filename) => rm(join(directory, filename), { recursive: true, force: true })
@@ -167,13 +146,13 @@ function createGameLibrary(directory) {
     await mkdir(directory, { recursive: true });
   }
 
-  async function publish(source, title, versions, origin, levelFile, signal) {
+  async function publish(source, title, versions, origin, signal) {
     const name = String(title ?? '').replace(/[.<>:"/\\|?*\x00-\x1f]/g, ' ')
       .trim().split(/\s+/).join(' ').slice(0, 70).trimEnd() || '未命名游戏';
     const filename = name + '--' + randomUUID() + '.html';
     const path = join(directory, filename);
     signal?.throwIfAborted();
-    if (versions) await versions.record(filename, origin, levelFile);
+    if (versions) await versions.record(filename, origin);
     let published = false;
     try {
       signal?.throwIfAborted();
