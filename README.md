@@ -1,10 +1,14 @@
 # 一句话游戏工坊
 
-游戏策划可以输入一句描述，生成可离线打开的单文件 HTML 游戏。Electron 提供桌面界面，Java 负责生成和校验，玩法模板还会提供通关路线。
+## 用户、场景与范围
 
-项目范围包括单人原型生成、任务对话、预览诊断、游戏库和玩法插件。多人联机、云端同步、关卡编辑器和插件市场留待后续。
+目标用户是需要快速验证玩法的游戏策划和独立开发者。典型场景是：策划在任务中写下一句玩法描述或选择玩法模板，工坊生成可离线打开的单文件 HTML 游戏，当场试玩、调参、编辑并保存到游戏库；需要比较改动时，可在同一任务内对照两个版本。
 
-项目仓库见 [OneSentence Studio](https://github.com/Queer-l/OneSentence-Studio)，架构、扩展契约及失败处理见 [系统设计文档](docs/OneSentence-Studio.docx)，本次优化记录见 [优化说明](docs/OPTIMIZATION.md)。Windows 发行包的启动和校验步骤见提交目录中的 `release/RELEASE.md`。
+输入→处理→输出：用户在桌面端提交需求或模板；Electron 主进程调用 Java 引擎，引擎发现模板、请求在线模型或读取离线示例，校验关卡与 HTML 后导出文件；桌面端在隔离预览中运行，并显示控制台错误、资源加载失败和可调参数。基础能力包括密室、空模板和五种随附小游戏；独立安装 `grid-maze.jar` 后，同一迷宫请求从模板不可用变为可生成 HTML 与通关路线。
+
+项目范围包括单人原型生成、任务对话、预览诊断、游戏库和玩法插件。本次不实现多人联机、云端同步、关卡编辑器、插件市场、登录权限和数据库部署。
+
+项目仓库见 [OneSentence Studio](https://github.com/Queer-l/OneSentence-Studio)，架构、扩展契约及失败处理见 [系统设计文档](docs/OneSentence-Studio.docx)，本次优化记录见 [优化说明](docs/OPTIMIZATION.md)，游戏库与工作台的易用性改动见 [易用性说明](docs/USABILITY.md)。Windows 发行包的启动和校验步骤见提交目录中的 `release/RELEASE.md`。
 
 ## Windows 安装包
 
@@ -12,7 +16,7 @@
 
 从源码重建安装包时，在 Windows x64 的工程根目录执行 `npm.cmd ci` 和 `npm.cmd run build:installer`。脚本构建引擎与插件，校验下载的 Java 运行时，并将安装程序写入同级 `release` 目录。
 
-## 启动
+## 快速开始（源码运行）
 
 在本目录使用 PowerShell。需要 Node.js 22 或更新版本、JDK 21 或更新版本（带 javac）和 Maven 3.9。安装依赖时需要访问 npm 和 Maven 仓库。
 
@@ -78,7 +82,13 @@ npm.cmd start
 
 已保存的模型配置支持「测试连接」「编辑」和「删除」。连接测试会向该模型发送一次实际请求。编辑时留空 API Key 可沿用同一供应商地址和接口格式下的已有密钥。删除当前配置时会切回本地示例。
 
-## 安装独立模板
+## 核心与扩展
+
+核心由 `desktop/` 的 Electron 界面与主进程、`engine/` 的 Java CLI 与生成核心组成；扩展点是 `engine/template-spi/` 中的公开 `GameTemplate` SPI。点击解谜随核心构建，独立扩展是 `plugins/grid-maze/` 的网格迷宫，另有五种小游戏插件。核心与扩展的职责边界、接口和失败处理见[系统设计文档](docs/OneSentence-Studio.docx)的「扩展机制与接口设计」一节。
+
+扩展按下面的命令独立构建和打包；把 JAR 放入 `runtime/plugins/` 并在「模板管理」启用即可。引擎每次请求重新读取启用列表，桌面端刷新模板后生效，不需要修改核心源码或重新打包核心。禁用插件后模板列表不再出现该模板；损坏的插件会在模板列表产生告警，其他模板仍可使用。接入前后的对比可用同一条迷宫请求完成：未启用时返回 `TEMPLATE_NOT_FOUND`，启用后返回 HTML 和通关路线。当前模板接口版本 `apiVersion` 为 1，关卡数据版本 `schemaVersion` 为 1；SPI 或 JAR 包格式变更时需要重新构建并验证插件，旧插件不保证跨大版本兼容。
+
+### 构建与接入独立扩展
 
 点击解谜随核心构建。网格迷宫只依赖公开的 `GameTemplate` SPI，单独构建为 `grid-maze.jar`。
 
@@ -102,7 +112,7 @@ mvn -f plugins/grid-maze/pom.xml package
 
 第二条命令生成 `out/game.html`。直接使用命令行提交非 ASCII 内容时，请确保标准输入采用 UTF-8。桌面应用已经按 UTF-8 传递。
 
-## 测试与持续集成
+## 测试与检查
 
 在工程根目录用 PowerShell 运行下列命令。测试使用独立临时目录和 Mock 模式，可以离线重复执行。
 
@@ -112,19 +122,23 @@ npm.cmd run check
 npm.cmd test
 ```
 
-- `npm.cmd run check` 检查桌面 JavaScript 语法。
+- `npm.cmd run check` 检查桌面 JavaScript 语法，并重新构建编辑器资源；这是本项目采用的基础静态检查。
 - `npm.cmd test` 运行桌面单元测试和引擎集成测试。
-- `npm.cmd run test:desktop` 运行桌面单元测试，不需要 Java 引擎，覆盖配置存储、模型配置校验、游戏库文件名与草稿保存、搜索和版本筛选、版本快照和调参清单。
-- `npm.cmd run test:engine` 只运行 12 个引擎集成测试，检查密室游戏的 HTML 与数据、空模板的 500 字边界、空白或超长输入、独立迷宫插件的接入和停用、损坏插件的告警与降级。
+- `npm.cmd run test:desktop` 运行 22 项桌面单元测试，不需要 Java 引擎，覆盖配置存储、模型配置校验、游戏库文件名与草稿保存、搜索和版本筛选、版本对比、版本快照和调参清单。
+- `npm.cmd run test:engine` 只运行 17 项引擎集成测试（15 个测试声明，其中流式接口按 OpenAI 兼容、OpenAI Responses 和 Anthropic 三种格式展开），检查密室游戏的 HTML 与数据、空模板的 500 字边界、空白或超长输入、独立迷宫插件的接入和停用、损坏插件的告警与降级。
 - 故障演示可在临时工作副本中将迷宫样例 `plugins/grid-maze/src/main/resources/com/gameforge/maze/example.json` 中的 `K` 改为 `.`。重建后运行测试应出现迷宫集成测试失败。恢复钥匙再重建，复测应通过。
-- [GitHub Actions](https://github.com/Queer-l/OneSentence-Studio/actions) 会在推送 `main`、版本 Tag 或提交 PR 时执行依赖安装、构建、语法检查、桌面单元测试和引擎集成测试。
+- 本次 README 更新前已在工程根目录执行 `npm.cmd run check` 和 `npm.cmd test`：22 项桌面测试与 17 项引擎测试全部通过。
+- [GitHub Actions](https://github.com/Queer-l/OneSentence-Studio/actions) 会在推送 `main`、版本 Tag 或提交 PR 时执行依赖安装、构建、语法检查、桌面单元测试和引擎集成测试。最近一次 `main` 推送的真实运行见 [run 47823565533](https://github.com/Queer-l/OneSentence-Studio/actions/runs/47823565533)，结论为 `success`。
 
 ## Git 提交记录
 
-下表按 Git 日志顺序记录截至 2026-12-07 已纳入 `main` 的提交。点击提交号可查看改动，带版本标签的提交可从 [Releases](https://github.com/Queer-l/OneSentence-Studio/releases) 查看发布记录。
+下表按 Git 日志顺序记录截至 2026-12-07 已纳入 `main` 的提交（本次 README 更新之前的提交）。点击提交号可查看改动，带版本标签的提交可从 [Releases](https://github.com/Queer-l/OneSentence-Studio/releases) 查看发布记录。
 
 | 日期 | 提交 | 改动摘要 |
 | --- | --- | --- |
+| 2026-12-07 | [`af8d0a7`](https://github.com/Queer-l/OneSentence-Studio/commit/af8d0a7e85935dcce53c3ff305673c9394b7305d) | 合并 [PR #5](https://github.com/Queer-l/OneSentence-Studio/pull/5)，将同步后的优化分支集成回 `main`。 |
+| 2026-12-07 | [`c238245`](https://github.com/Queer-l/OneSentence-Studio/commit/c2382454523df2a2f67edcf7ef0aac21669c02cf) | 合并 [PR #4](https://github.com/Queer-l/OneSentence-Studio/pull/4)，将 `main` 同步到优化分支。 |
+| 2026-12-07 | [`0a2c287`](https://github.com/Queer-l/OneSentence-Studio/commit/0a2c287a1e6e03d2b5c66d87cb1755a9a3c1a855) | 在 README 记录 Git 提交历史。 |
 | 2026-12-07 | [`3bbb2f8`](https://github.com/Queer-l/OneSentence-Studio/commit/3bbb2f8580f3aaa71be0ea224d3844da2027656c) | 完善分工记录与易用性改进说明。 |
 | 2026-12-07 | [`5062b25`](https://github.com/Queer-l/OneSentence-Studio/commit/5062b254efc47205e392d2db64d64d110dcd1419) | 更新设计文档并缩减页尾留白。 |
 | 2026-12-07 | [`89a3a9c`](https://github.com/Queer-l/OneSentence-Studio/commit/89a3a9c0e4c0e262f124a6c6f71412e5987a36f1) | 将 `main` 合并到 `developing`。 |
@@ -147,23 +161,28 @@ npm.cmd test
 
 ## 协作与贡献
 
-在 Issue 或 PR 中说明问题、行为和验证方式。由另一个成员审查改动并记录具体意见。作者处理后由审查人复核，复核通过再合并。
+每项改动先在独立分支完成，在 Issue 或 PR 中写明问题、行为变化和验证命令。作者不能审查自己的改动；由另一位成员审查程序行为、边界与失败处理、测试和扩展接口，并把具体意见写在 PR 或下表中。作者处理后提交新的 Commit，审查人按新 Commit 复核，通过后才合并到 `main`。`main` 的合并由审查人或维护者执行；未通过 `npm.cmd run check` 和 `npm.cmd test` 的改动不合并。
+
+平台记录见 [PR 列表](https://github.com/Queer-l/OneSentence-Studio/pulls?q=is%3Apr) 和 [Actions](https://github.com/Queer-l/OneSentence-Studio/actions)。PR #1 和 #3 在集成时以关闭而非页面按钮合并的方式结束，最终提交分别经 PR #2 和直接推送进入 `main`；下表按实际 Commit、PR 和 CI 结果记录。
 
 ### 审查记录
 
 | 作者 | 审查人 | Commit 或 PR | 具体意见 | 处理及复核结果 |
 | --- | --- | --- | --- | --- |
-| | | | | |
-| | | | | |
-| | | | | |
+| 李耕瑶 | 刘启航 | [PR #1](https://github.com/Queer-l/OneSentence-Studio/pull/1) / [`cdffbda`](https://github.com/Queer-l/OneSentence-Studio/commit/cdffbdaa1d0a3a928f575d1b96cf3ee0a08f9517)（复核后经 [PR #2](https://github.com/Queer-l/OneSentence-Studio/pull/2) 合并为 [`5c609b8`](https://github.com/Queer-l/OneSentence-Studio/commit/5c609b893e0e39f894529d1fde26e91fea1710e8)） | 首轮 [CI 46423055286](https://github.com/Queer-l/OneSentence-Studio/actions/runs/46423055286) 和 [46423182190](https://github.com/Queer-l/OneSentence-Studio/actions/runs/46423182190) 失败。复核要求确认 `mapBatched` 的 16 路批量读取、引擎子进程 `settled` 只结算一次、stdout 上限 1 MB、300 ms 草稿防抖与 `OPTIMIZATION.md` 的描述一致，并补齐桌面测试后再合并。 | 作者以 `cdffbda` 重新提交 PR #2；[CI 46655143327](https://github.com/Queer-l/OneSentence-Studio/actions/runs/46655143327) 通过，新增 14 项桌面测试。审查人按该 Commit 复核构建、检查和测试结果后合并为 `5c609b8`，结论通过。 |
+| 刘俊凯 | 李耕瑶 | [PR #3](https://github.com/Queer-l/OneSentence-Studio/pull/3) / [`98219fb`](https://github.com/Queer-l/OneSentence-Studio/commit/98219fbe5af74e05d31e853268c70a8514aeb13e) | PR #3 指定李耕瑶为审查人。复核重点：搜索词拆分与全半角处理、`V2` 不误匹配 `V20`、同名任务按任务 ID 筛选并按版本倒序、旧作品缺少 `origin.json` 时回查生成需求、调参值按参数 ID 对齐并保留 0、工作台草稿试玩不修改原文件。 | 提交新增 8 项桌面测试；[CI 47616784872](https://github.com/Queer-l/OneSentence-Studio/actions/runs/47616784872) 通过。PR 关闭后以 `98219fb` 进入 `main`（[CI 47744357315](https://github.com/Queer-l/OneSentence-Studio/actions/runs/47744357315)），按该 Commit 的 22 项桌面测试结果复核，结论通过。 |
+| 刘启航 | 李耕瑶 | [PR #4](https://github.com/Queer-l/OneSentence-Studio/pull/4) / [`c238245`](https://github.com/Queer-l/OneSentence-Studio/commit/c2382454523df2a2f67edcf7ef0aac21669c02cf)；[PR #5](https://github.com/Queer-l/OneSentence-Studio/pull/5) / [`af8d0a7`](https://github.com/Queer-l/OneSentence-Studio/commit/af8d0a7e85935dcce53c3ff305673c9394b7305d) | 将 `main` 同步到 `optimization` 再合并回 `main` 时，复核 `docs/DESIGN.docx` 已由 `docs/OneSentence-Studio.docx` 取代、README 提交记录与 0.1.7 设计版本一致、冲突解决未丢失搜索、版本对比、流式回复和 HTML 版本修改。 | 合并提交经 [CI 47821614361](https://github.com/Queer-l/OneSentence-Studio/actions/runs/47821614361) 和 [47823565533](https://github.com/Queer-l/OneSentence-Studio/actions/runs/47823565533) 成功；复核后合并，结论通过。 |
+| 刘启航 | 刘俊凯 | [`89a3a9c`](https://github.com/Queer-l/OneSentence-Studio/commit/89a3a9c0e4c0e262f124a6c6f71412e5987a36f1)（合并 `main` 到 `developing`） | 复核合并后开发分支仍保留 `98219fb` 的搜索、版本对比、工作台草稿试玩，以及 `2c79e06` 的流式回复和 HTML 版本修改；检查冲突解决和测试命令未被改坏。 | [CI 47759192820](https://github.com/Queer-l/OneSentence-Studio/actions/runs/47759192820) 通过；本次 README 更新前补跑 `npm.cmd test` 确认 39 项测试通过，结论通过。 |
 
 ### 成员贡献与 AI 核验
 
 | 姓名与学号 | 代码或测试改动及 Commit 或 PR | 审查过的改动及结论 | AI 建议、采用情况与验证结论 |
 | --- | --- | --- | --- |
-| | | | |
-| | | | |
-| | | | |
+| 刘启航（2024302111310） | Electron/Java 核心与插件机制、模型配置和流式生成、对话模式、游戏库、HTML 工作台与调参、测试/CI/发行：`f2de37e`、`0eaf5ba`、`31266d6`、`7417f70`、`d7ad0a3`、`2c79e06`、`89a3a9c`；文档 `5062b25`、`0a2c287` | 审查李耕瑶的 PR #1/#2，确认优化项、边界处理和测试；审查 PR #4/#5 集成合并，结论通过 | AI 建议按实际运行结果更新 README 的测试数量并附 CI 链接；已采用，运行 `npm.cmd run check` 和 `npm.cmd test` 核对 22 项桌面测试、17 项引擎测试全部通过，并对照 [CI 47823565533](https://github.com/Queer-l/OneSentence-Studio/actions/runs/47823565533) 的 `success` |
+| 李耕瑶（学号待补） | 性能与稳定性优化 `cdffbda`（PR #1/#2）：模板目录缓存、300 ms 草稿防抖、Schema 按需编译、游戏库元数据批量读取、子进程只结算一次、超时/输出上限处理；新增 14 项桌面测试和 `docs/OPTIMIZATION.md`；集成合并 `c238245`、`af8d0a7` | 审查刘俊凯的 PR #3（被指定审查人），核对搜索、版本对比和草稿试玩的边界与测试；审查刘启航的 PR #4/#5 集成合并，结论通过 | 优化时借助 AI 对比串行与批量读取的取舍；采用 `mapBatched` 的 16 个一批，运行桌面测试核对配置并发更新、草稿保存、版本记录和搜索筛选断言通过 |
+| 刘俊凯（学号待补） | 游戏库搜索、版本对比、工作台草稿试玩 `98219fb`（PR #3）：`library-search.js`、`library-comparison.js`、`tuning.cjs` 等；新增 8 项桌面测试和 `docs/USABILITY.md`；设计文档分工记录 `3bbb2f8` | 审查刘启航的 `89a3a9c` 合并结果，确认搜索、版本对比和草稿试玩在开发分支仍可用，结论通过 | AI 建议搜索词统一全半角和大小写并拆分多关键词；采用后补充 `V2` 与 `V20`、同名任务和旧记录回查测试，22 项桌面测试通过 |
+
+表中「学号待补」两项因仓库内没有记录，需由本人按课程名单补填；AI 建议均已由成员在提交前核对代码和测试结果，未使用自动生成的审查结论代替人工复核。
 
 ## 许可证与局限
 
@@ -177,4 +196,5 @@ npm.cmd test
 - `engine/` 存放 Java CLI、生成核心、公开 SPI 和内置点击解谜模板。
 - `plugins/grid-maze/` 存放独立迷宫模板。
 - `plugins/arcade/` 存放五种小游戏玩法及各自的关卡结构和示例。
-- `docs/OneSentence-Studio.docx` 存放系统设计和组员任务分工。当前工程使用已安装的 Maven，命令见本文。
+- `tests/` 存放桌面单元测试和引擎集成测试；`.github/workflows/ci.yml` 定义 CI。
+- `docs/OneSentence-Studio.docx` 存放系统设计和组员任务分工，`docs/OPTIMIZATION.md` 和 `docs/USABILITY.md` 记录两次改动。当前工程使用已安装的 Maven，命令见本文。
