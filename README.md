@@ -128,7 +128,7 @@ npm.cmd test
 - `npm.cmd run test:engine` 只运行 17 项引擎集成测试（15 个测试声明，其中流式接口按 OpenAI 兼容、OpenAI Responses 和 Anthropic 三种格式展开），检查密室游戏的 HTML 与数据、空模板的 500 字边界、空白或超长输入、独立迷宫插件的接入和停用、损坏插件的告警与降级。
 - 故障演示可在临时工作副本中将迷宫样例 `plugins/grid-maze/src/main/resources/com/gameforge/maze/example.json` 中的 `K` 改为 `.`。重建后运行测试应出现迷宫集成测试失败。恢复钥匙再重建，复测应通过。
 - 本次 README 更新前已在工程根目录执行 `npm.cmd run check` 和 `npm.cmd test`：22 项桌面测试与 17 项引擎测试全部通过。
-- [GitHub Actions](https://github.com/Queer-l/OneSentence-Studio/actions) 会在推送 `main`、版本 Tag 或提交 PR 时执行依赖安装、构建、语法检查、桌面单元测试和引擎集成测试。最近一次 `main` 推送的真实运行见 [run 47823565533](https://github.com/Queer-l/OneSentence-Studio/actions/runs/47823565533)，结论为 `success`。
+- [GitHub Actions](https://github.com/Queer-l/OneSentence-Studio/actions) 会在推送 `main`、版本 Tag 或提交 PR 时执行依赖安装、构建、语法检查、桌面单元测试和引擎集成测试。本次更新前最近一次 `main` 推送的真实运行见 [run 47823565533](https://github.com/Queer-l/OneSentence-Studio/actions/runs/47823565533)，结论为 `success`。
 
 ## Git 提交记录
 
