@@ -283,6 +283,7 @@ register('forge:play-game', async (input) => {
   return openPreview(path, title, theme);
 });
 
+// 返回插件的已安装/已启用状态，供模板管理页渲染卡片。
 register('forge:plugins', async () => {
   const [config, installed] = await Promise.all([configStore.read(), configStore.pluginNames()]);
   const enabled = new Set(config.enabledPlugins || []);
@@ -413,6 +414,7 @@ register('forge:export-plugin', async (name) => {
   return { ok: true };
 });
 
+// 启用/停用只修改 enabledPlugins，不移动 JAR；引擎每次请求会重读配置。
 register('forge:toggle-plugin', async ({ name, enabled } = {}) => {
   if (typeof name !== 'string' || typeof enabled !== 'boolean') {
     return failure('INVALID_PLUGIN', '插件设置有误。');
@@ -429,6 +431,7 @@ register('forge:toggle-plugin', async ({ name, enabled } = {}) => {
   return { ok: true };
 });
 
+// 确保插件目录存在后用系统文件管理器打开。
 register('forge:open-plugins', async () => {
   await mkdir(configStore.pluginDirectory, { recursive: true });
   const issue = await shell.openPath(configStore.pluginDirectory);

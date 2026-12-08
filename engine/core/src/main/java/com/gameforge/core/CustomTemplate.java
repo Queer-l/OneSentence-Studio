@@ -9,6 +9,12 @@ import com.gameforge.spi.ValidationResult;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
+/**
+ * 界面创建的自建模板。
+ *
+ * <p>复用基础模板的 JSON Schema 和校验逻辑，只覆盖 ID、名称、简介；
+ * 提供自定义 HTML 时替换渲染结果，否则完全回退到基础模板。
+ */
 record CustomTemplate(EngineConfig.CustomTemplateDefinition definition, GameTemplate base) implements GameTemplate {
     @Override
     public TemplateDescriptor descriptor() {
@@ -30,6 +36,7 @@ record CustomTemplate(EngineConfig.CustomTemplateDefinition definition, GameTemp
 
     @Override
     public String render(JsonNode level) {
+        // 没有自定义 HTML 时沿用基础模板的渲染，保证玩法一致。
         if (definition.html() == null) {
             return base.render(level);
         }

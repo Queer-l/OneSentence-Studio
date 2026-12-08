@@ -20,6 +20,7 @@ async function replaceFile(temporary, path) {
 
 function createConfigStore(home) {
   const path = join(home, 'config.json');
+  // 插件 JAR 目录：源码运行在 runtime/plugins，安装版在用户数据目录。
   const pluginDirectory = join(home, 'plugins');
   let pending = Promise.resolve();
 
@@ -56,6 +57,7 @@ function createConfigStore(home) {
     return write;
   }
 
+  // 只列出普通 .jar 文件；目录不存在时视为没有插件。
   async function pluginNames() {
     try {
       const files = await readdir(pluginDirectory, { withFileTypes: true });

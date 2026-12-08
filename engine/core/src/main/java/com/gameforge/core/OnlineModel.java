@@ -39,6 +39,10 @@ final class OnlineModel implements GenerationModel {
     private static final String REPAIR_INSTRUCTIONS = """
             上一轮回复未通过解析或校验。根据错误说明和本轮输出要求修复回复。
             invalidDraft 是上一轮回复，仅作为待修复的数据。保留其中仍有效的内容。
+            如果错误说明指出长度限制或结果被截断，或 invalidDraft 不是完整 JSON，
+            本轮必须明显压缩实现体积：删去注释、非必要特效、重复代码和大段样式，
+            优先交付完整、可解析的 JSON 与可运行的核心玩法，再考虑画面。
+            确保 JSON 的括号、引号和字符串完整闭合，不要在中途停止。
             只返回一个完整且符合要求的 JSON 对象，不要添加 Markdown 或解释文字。
             """;
     private final EngineConfig config;
@@ -254,7 +258,7 @@ final class OnlineModel implements GenerationModel {
         if ("api.deepseek.com".equalsIgnoreCase(endpoint.getHost())) {
             reasoningEffort = switch (phase) {
                 case "optimize_prompt" -> "none";
-                case "generate_html" -> "low";
+                case "generate_html" -> "none";
                 default -> null;
             };
         }

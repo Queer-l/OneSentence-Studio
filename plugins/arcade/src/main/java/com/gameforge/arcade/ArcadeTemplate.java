@@ -13,9 +13,18 @@ import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 
+/**
+ * 随附小游戏插件。
+ *
+ * <p>同一份实现按 {@code -Darcade.game=<名字>} 打出不同 JAR；具体玩法和资源
+ * 由 JAR 内的 {@code arcade/definition.json}、schema、example、shell.html
+ * 与 play.js 决定。
+ */
 public final class ArcadeTemplate implements GameTemplate {
+    /** 当前 JAR 的玩法定义，包含 ID、名称、Schema、示例与提示词建议。 */
     private final JsonNode definition = TemplateResources.json(ArcadeTemplate.class, "/arcade/definition.json");
 
+    /** 元数据全部来自 definition.json；apiVersion 与 schemaVersion 均为 1。 */
     @Override
     public TemplateDescriptor descriptor() {
         return new TemplateDescriptor(field("id"), field("name"), field("description"), 1, 1,
@@ -27,6 +36,7 @@ public final class ArcadeTemplate implements GameTemplate {
         return new GenerationGuide(field("gameplay"), field("winCondition"), field("validation"), field("promptHint"));
     }
 
+    /** 校验标题、场景，以及翻牌玩法特有的卡面数量与去重约束。 */
     @Override
     public ValidationResult validate(JsonNode level) {
         if (level.path("title").asText().isBlank() || level.path("theme").asText().isBlank()) {
@@ -48,6 +58,7 @@ public final class ArcadeTemplate implements GameTemplate {
         return ValidationResult.solved(List.of());
     }
 
+    /** 把关卡数据注入 shell.html，并内联 play.js。 */
     @Override
     public String render(JsonNode level) {
         String encoded = Base64.getEncoder().encodeToString(level.toString().getBytes(StandardCharsets.UTF_8));

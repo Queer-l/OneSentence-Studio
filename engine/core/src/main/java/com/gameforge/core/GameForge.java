@@ -20,6 +20,7 @@ import java.util.function.Consumer;
 
 public final class GameForge {
     private static final String HTML_REQUIREMENT = "要求生成一个可离线运行的单文件 HTML 游戏。";
+    private static final int MAX_GENERATE_ATTEMPTS = 4;
     public enum GenerationStage {
         OPTIMIZE, GENERATE, LOCAL, EXPORT, MODEL_REQUEST, MODEL_ACCEPTED, MODEL_OUTPUT, MODEL_REPLIED, MODEL_REPAIR
     }
@@ -117,7 +118,7 @@ public final class GameForge {
         String referenceHtml = online ? referenceHtml(sourceEntry) : null;
         progress.accept(online ? GenerationStage.GENERATE : GenerationStage.LOCAL);
         GenerationModel.Repair repair = null;
-        for (int attempt = 0; attempt < 2; attempt++) {
+        for (int attempt = 0; attempt < MAX_GENERATE_ATTEMPTS; attempt++) {
             Duration remaining = Duration.ofNanos(deadline - System.nanoTime());
             if (remaining.isNegative() || remaining.isZero()) {
                 throw new GenerationException("MODEL_TIMEOUT", "生成已达到 10 分钟时限，请重试。");
@@ -127,7 +128,7 @@ public final class GameForge {
                 level = model.generate(optimizedPrompt, descriptor, rules, defaults, referenceHtml, context,
                         previousLevel, repair, remaining);
             } catch (GenerationException exception) {
-                if (!online || attempt != 0 || !exception.repairableReply()) {
+                if (!online || attempt == MAX_GENERATE_ATTEMPTS - 1 || !exception.repairableReply()) {
                     throw exception;
                 }
                 String replyText = exception.modelReply();
@@ -142,7 +143,7 @@ public final class GameForge {
                         .limit(8)
                         .map(message -> new Issue(message.getInstanceLocation().toString(), message.getMessage()))
                         .toList();
-                if (attempt == 1) {
+                if (attempt == MAX_GENERATE_ATTEMPTS - 1) {
                     if (online) {
                         throw new GenerationException("INVALID_GAME_HTML", "模型返回的游戏缺少有效的标题或 HTML。", issues);
                     }

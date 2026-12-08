@@ -489,13 +489,13 @@ test('对话模式由模型判断是否需要生成 HTML，并返回对话回复
     const failed = await engine.runOnline({ action: 'generate', templateId: 'chat', prompt, streamOutput: true },
       stages, undefined, (delta) => deltas.push(delta));
     assert.equal(failed.code, expected);
-    assert.equal(requests.length, before + 3);
+    assert.equal(requests.length, before + 5);
     assert.ok(requests.at(-1).validationIssues.length);
     assert.equal(requests.at(-1).invalidDraft, rawReply);
     assert.deepEqual(requests.at(-1).schema, requests.at(-2).schema);
-    assert.equal(stages.filter((stage) => stage === 'MODEL_REPAIR').length, 1);
-    assert.equal(stages.filter((stage) => stage === 'MODEL_REPLIED').length, 3);
-    assert.deepEqual(deltas.slice(1), rawReply ? [rawReply, rawReply] : []);
+    assert.equal(stages.filter((stage) => stage === 'MODEL_REPAIR').length, 3);
+    assert.equal(stages.filter((stage) => stage === 'MODEL_REPLIED').length, 5);
+    assert.deepEqual(deltas.slice(1), rawReply ? Array(4).fill(rawReply) : []);
   }
 });
 
@@ -550,10 +550,9 @@ test('自由生成把离线依赖问题和原稿交给模型修复', async (cont
   assert.deepEqual(prompts.map(({ prompt }) => prompt), Array(2).fill(optimizedPrompt + htmlRequirement));
   assert.equal(prompts[0].invalidDraft, undefined);
   assert.deepEqual(prompts[1].invalidDraft, draft);
-  assert.equal(prompts[1].validationIssues.length, 3);
+  assert.equal(prompts[1].validationIssues.length, 2);
   assert.ok(prompts[1].validationIssues.some((issue) => issue.message.includes('script src')));
   assert.ok(prompts[1].validationIssues.some((issue) => issue.message.includes('外部样式表')));
-  assert.ok(prompts[1].validationIssues.some((issue) => issue.path === '/tuning' && issue.message.includes('jumpHeight')));
   assert.equal(existsSync(engine.level), false);
   const exported = readFileSync(engine.html, 'utf8');
   const parameters = readTuning(exported);
@@ -575,9 +574,89 @@ test('自由生成把离线依赖问题和原稿交给模型修复', async (cont
   const failure = await engine.runOnline(request, failedStages);
   assert.equal(failure.code, 'INVALID_GAME_HTML');
   assert.deepEqual(failedStages.filter((stage) => !stage.startsWith('MODEL_')), ['OPTIMIZE', 'GENERATE']);
-  assert.equal(prompts.length, 4);
+  assert.equal(prompts.length, 6);
   assert.equal(optimizations.length, 2);
   assert.equal(readFileSync(engine.html, 'utf8'), exported);
+});
+
+test('连续无效回复会自动请求新的修复直到成功', async (context) => {
+  const engine = fixture(context);
+  const good = {
+    title: '自动修复',
+    html: '<!doctype html><html><head><style>button{color:purple}</style></head>' +
+      '<body><button>开始</button><script>const speed = window.gameForgeSettings["speed"];</script></body></html>',
+    tuning: [{ id: 'speed', label: '速度', min: 1, max: 10, step: 1, default: 5, apply: 'live' }]
+  };
+  const optimizedPrompt = '做一个最简单的点击游戏。';
+  const prompts = [];
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    const input = JSON.parse(body.messages[1].content);
+    let result;
+    if (Object.hasOwn(input, 'revision')) {
+      result = { optimizedPrompt, needsHtml: true };
+    } else {
+      prompts.push(input);
+      if (prompts.length < 3) {
+        response.end(JSON.stringify({ choices: [{ message: { content: '{"title":"未完成"' } }] }));
+        return;
+      }
+      result = good;
+    }
+    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(() => new Promise((resolve) => server.close(resolve)));
+  writeFileSync(engine.config, JSON.stringify({
+    modelMode: 'online', modelFormat: 'openai', modelName: 'test-model',
+    modelBaseUrl: 'http://127.0.0.1:' + server.address().port + '/v1'
+  }));
+  const stages = [];
+  const result = await engine.runOnline({ action: 'generate', prompt: '做一个点击游戏' }, stages);
+  assert.equal(result.ok, true, result.message);
+  assert.equal(result.title, good.title);
+  assert.equal(prompts.length, 3);
+  assert.equal(prompts[1].invalidDraft, '{"title":"未完成"');
+  assert.equal(prompts[2].invalidDraft, '{"title":"未完成"');
+  assert.equal(stages.filter((stage) => stage === 'MODEL_REPAIR').length, 2);
+  assert.equal(stages.filter((stage) => stage === 'MODEL_REPLIED').length, 4);
+  assert.match(readFileSync(engine.html, 'utf8'), /自动修复/);
+});
+
+test('未被游戏脚本读取的调参项会自动剔除', async (context) => {
+  const engine = fixture(context);
+  const good = {
+    title: '调参剔除',
+    html: '<!doctype html><html><head><style>button{color:purple}</style></head>' +
+      '<body><button>开始</button><script>const { speed } = window.gameForgeSettings;' +
+      'document.body.dataset.speed = speed;</script></body></html>',
+    tuning: [
+      { id: 'speed', label: '速度', min: 1, max: 10, step: 1, default: 5, apply: 'live' },
+      { id: 'unused', label: '未使用', min: 1, max: 10, step: 1, default: 5, apply: 'live' }
+    ]
+  };
+  const optimizedPrompt = '做一个最简单的点击游戏。';
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    const input = JSON.parse(body.messages[1].content);
+    const result = Object.hasOwn(input, 'revision')
+      ? { optimizedPrompt, needsHtml: true } : good;
+    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(() => new Promise((resolve) => server.close(resolve)));
+  writeFileSync(engine.config, JSON.stringify({
+    modelMode: 'online', modelFormat: 'openai', modelName: 'test-model',
+    modelBaseUrl: 'http://127.0.0.1:' + server.address().port + '/v1'
+  }));
+  const result = await engine.runOnline({ action: 'generate', prompt: '做一个点击游戏' });
+  assert.equal(result.ok, true, result.message);
+  const tuning = readTuning(readFileSync(engine.html, 'utf8'));
+  assert.deepEqual(tuning.map((parameter) => parameter.id), ['speed']);
 });
 
 for (const format of ['responses', 'openai', 'anthropic']) {

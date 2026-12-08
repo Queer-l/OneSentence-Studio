@@ -1,12 +1,15 @@
 package com.gameforge.core;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.gameforge.spi.ValidationResult.Issue;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
@@ -20,9 +23,10 @@ final class GameTuning {
 
     static Optional<Issue> validate(JsonNode tuning, String scripts) {
         var ids = new HashSet<String>();
-        var aliases = SETTINGS_ALIAS.matcher(scripts).results().map(match -> match.group(1)).distinct().toList();
+        var aliases = aliases(scripts);
         for (JsonNode parameter : tuning) {
             String id = parameter.path("id").asText();
+            if (!referenced(id, scripts, aliases)) continue;
             if (!ids.add(id)) return issue("参数 ID 必须唯一：" + id);
             var min = parameter.get("min").decimalValue();
             var max = parameter.get("max").decimalValue();
@@ -34,14 +38,33 @@ final class GameTuning {
                     || parameter.path("label").asText().isBlank()) {
                 return issue("请修正参数的范围、步长、默认值或名称：" + id);
             }
-            String property = settingsProperty(id);
-            if (!Pattern.compile(SETTINGS + property).matcher(scripts).find()
-                    && aliases.stream().noneMatch(alias -> Pattern.compile(
-                    "(?<![\\w$.])" + Pattern.quote(alias) + property).matcher(scripts).find())) {
-                return issue("游戏逻辑需读取 window.gameForgeSettings." + id);
-            }
         }
         return Optional.empty();
+    }
+
+    static ArrayNode filtered(JsonNode tuning, String scripts) {
+        var aliases = aliases(scripts);
+        var result = JsonNodeFactory.instance.arrayNode();
+        for (JsonNode parameter : tuning) {
+            if (referenced(parameter.path("id").asText(), scripts, aliases)) result.add(parameter);
+        }
+        return result;
+    }
+
+    private static List<String> aliases(String scripts) {
+        return SETTINGS_ALIAS.matcher(scripts).results().map(match -> match.group(1)).distinct().toList();
+    }
+
+    private static boolean referenced(String id, String scripts, List<String> aliases) {
+        String property = settingsProperty(id);
+        if (Pattern.compile(SETTINGS + property).matcher(scripts).find()) return true;
+        if (aliases.stream().anyMatch(alias -> Pattern.compile(
+                "(?<![\\w$.])" + Pattern.quote(alias) + property).matcher(scripts).find())) {
+            return true;
+        }
+        return Pattern.compile(
+                "\\{[^{}]*\\b" + Pattern.quote(id) + "\\b[^{}]*\\}\\s*=\\s*" + SETTINGS)
+                .matcher(scripts).find();
     }
 
     private static String settingsProperty(String name) {

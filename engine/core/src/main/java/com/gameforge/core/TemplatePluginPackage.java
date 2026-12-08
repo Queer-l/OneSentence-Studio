@@ -16,6 +16,13 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.jar.JarOutputStream;
 
+/**
+ * 界面创建的自建模板包格式。
+ *
+ * <p>包内至少包含 {@code META-INF/gameforge-template.json}，可选 game.html、
+ * cover 展示图和 base.jar 内嵌基础插件。HTML 上限 256 KB，封面上限 1 MB，
+ * base.jar 上限 32 MB。
+ */
 public final class TemplatePluginPackage {
     private static final String METADATA = "META-INF/gameforge-template.json";
     private static final String HTML = "game.html";
@@ -26,6 +33,7 @@ public final class TemplatePluginPackage {
     private static final int MAX_BASE_BYTES = 32 * 1024 * 1024;
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    /** 模板包元数据；formatVersion 当前为 1。 */
     public record Metadata(int formatVersion, String id, String name, String description,
                     String baseId, String defaults, String htmlName) {
         EngineConfig.CustomTemplateDefinition definition(JarFile jar) throws IOException {
@@ -41,6 +49,7 @@ public final class TemplatePluginPackage {
 
     private TemplatePluginPackage() {}
 
+    /** 扫描目录，读取所有自建模板包的元数据与封面状态。 */
     public static Map<String, PackageInfo> list(Path directory) throws IOException {
         var packages = new LinkedHashMap<String, PackageInfo>();
         if (!Files.isDirectory(directory)) return packages;
@@ -59,6 +68,7 @@ public final class TemplatePluginPackage {
         return packages;
     }
 
+    /** 生成自建模板包 JAR；基础模板是独立插件时把 base.jar 一并打包。 */
     public static String write(TemplateRegistry registry, EngineConfig.CustomTemplateDefinition definition,
                                Path plugins, Path output) {
         checkDefinition(definition);
@@ -116,6 +126,7 @@ public final class TemplatePluginPackage {
         }
     }
 
+    /** 读取模板包封面；不是模板包或封面损坏时返回 TEMPLATE_COVER_UNAVAILABLE。 */
     public static Cover readCover(Path source) {
         try (var jar = new JarFile(source.toFile())) {
             if (metadata(jar) == null) throw new IOException("模板包资料缺失");
@@ -135,6 +146,10 @@ public final class TemplatePluginPackage {
         return metadata;
     }
 
+    /**
+     * 读取模板包并绑定基础模板。
+     * 没有元数据的 JAR 返回 null，交回 ServiceLoader 插件加载路径。
+     */
     static CustomTemplate read(JarFile jar, TemplateRegistry registry) throws IOException {
         var metadata = metadata(jar);
         if (metadata == null) return null;
