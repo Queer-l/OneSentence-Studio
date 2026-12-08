@@ -20,7 +20,21 @@ import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.jar.JarFile;
 
+/**
+ * 模板注册表：合并内置模板、启用插件和界面创建的自建模板。
+ *
+ * <p>加载顺序：
+ * <ol>
+ *   <li>内置 blank、escape，始终可用；</li>
+ *   <li>{@code config.json} 的 {@code enabledPlugins}，从 {@code home/plugins}
+ *       逐个加载 JAR；</li>
+ *   <li>{@code config.json} 的 {@code customTemplates}，基于已注册模板创建。</li>
+ * </ol>
+ *
+ * <p>单个插件或自建模板加载失败只记录 warning，不影响其他模板。
+ */
 public final class TemplateRegistry implements AutoCloseable {
+    /** 注册表中的一项；pluginFile 为插件 JAR 文件名，内置模板为 null。 */
     public static final class Entry {
         private final GameTemplate template;
         private final String pluginFile;
@@ -39,6 +53,7 @@ public final class TemplateRegistry implements AutoCloseable {
             return pluginFile;
         }
 
+        /** 首次需要校验时才编译 Schema，避免 listTemplates 付出编译成本。 */
         public JsonSchema schema() {
             JsonSchema resolved = schema;
             if (resolved != null) return resolved;
@@ -54,15 +69,18 @@ public final class TemplateRegistry implements AutoCloseable {
             }
         }
 
+        /** 自建模板的原始定义；普通模板返回 null。 */
         public EngineConfig.CustomTemplateDefinition customDefinition() {
             return template instanceof CustomTemplate custom ? custom.definition() : null;
         }
 
+        /** 自建模板的基础模板名；普通模板返回 null。 */
         public String baseName() {
             return template instanceof CustomTemplate custom ? custom.base().descriptor().name() : null;
         }
     }
 
+    /** 延迟持有的 JSON Schema 工厂，供所有模板共用。 */
     private static final class Schemas {
         private static final JsonSchemaFactory FACTORY =
                 JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012);
@@ -74,8 +92,10 @@ public final class TemplateRegistry implements AutoCloseable {
     private final List<Path> embeddedJars = new ArrayList<>();
 
     public TemplateRegistry(Path home, EngineConfig config) {
+        // 内置模板不依赖外部 JAR，保证空模板和密室始终可用。
         register(new BlankTemplate(), null);
         register(new EscapeTemplate(), null);
+        // 只加载配置中启用的插件；单个插件失败只告警，其他模板继续可用。
         for (String jar : config.enabledPlugins().stream().distinct().toList()) {
             try {
                 loadPlugin(home.resolve("plugins"), jar);
@@ -85,6 +105,7 @@ public final class TemplateRegistry implements AutoCloseable {
                 System.err.println(warning);
             }
         }
+        // 界面创建的自建模板基于已注册的基础模板，必须在内置模板和插件之后处理。
         for (var definition : config.customTemplates()) {
             var base = templates.get(definition.baseId());
             if (base == null || base.template() instanceof CustomTemplate) continue;
@@ -96,6 +117,13 @@ public final class TemplateRegistry implements AutoCloseable {
         }
     }
 
+    /**
+     * 加载一个插件 JAR。
+     *
+     * <p>先尝试界面创建的自建模板包（JAR 内含
+     * {@code META-INF/gameforge-template.json}），否则按 ServiceLoader
+     * 方式加载 SPI 实现。文件名必须是简单 {@code .jar} 名，不能带目录分隔符。
+     */
     private void loadPlugin(Path directory, String name) throws IOException {
         if (!name.matches("(?i)[^/\\\\:*?\"<>|\\p{Cntrl}]+\\.jar")) {
             throw new IllegalArgumentException("配置项必须是插件 JAR 文件名");
@@ -114,6 +142,10 @@ public final class TemplateRegistry implements AutoCloseable {
         register(loadService(path), name);
     }
 
+    /**
+     * 加载自建模板包内嵌的 base.jar。
+     * 先写入临时文件再按 SPI 加载，并校验基础模板 ID 与模板包声明一致。
+     */
     GameTemplate loadEmbeddedBase(byte[] bytes, String baseId) throws IOException {
         Path file = Files.createTempFile("gameforge-base-", ".jar");
         embeddedJars.add(file);
@@ -125,6 +157,13 @@ public final class TemplateRegistry implements AutoCloseable {
         return base;
     }
 
+    /**
+     * 用独立类加载器发现并实例化插件。
+     *
+     * <p>父加载器是 SPI 所在类加载器，因此插件只需把 template-spi 声明为
+     * provided，不必把 SPI 或 Jackson 打进 JAR。每个 JAR 必须声明且只能声明
+     * 一个 GameTemplate 实现；加载失败时关闭类加载器。
+     */
     private GameTemplate loadService(Path path) throws IOException {
         URLClassLoader loader = new URLClassLoader(new URL[]{path.toUri().toURL()}, GameTemplate.class.getClassLoader());
         boolean loaded = false;
@@ -145,6 +184,7 @@ public final class TemplateRegistry implements AutoCloseable {
         }
     }
 
+    /** 注册模板前检查 SPI 版本、数据版本、ID 格式与重复。 */
     private void register(GameTemplate template, String pluginFile) {
         var descriptor = template.descriptor();
         if (descriptor.apiVersion() != 1 || descriptor.schemaVersion() < 1) {
@@ -164,6 +204,7 @@ public final class TemplateRegistry implements AutoCloseable {
         return List.copyOf(warnings);
     }
 
+    /** 释放插件类加载器，并删除内嵌 base.jar 的临时文件。 */
     @Override
     public void close() {
         for (URLClassLoader loader : loaders) {

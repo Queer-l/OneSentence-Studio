@@ -370,6 +370,7 @@ templateDetails.addEventListener('close', () => {
   if (!byId('page-templates').hidden) card?.focus();
 });
 
+// 启用/停用后先写配置，再并行刷新插件列表和模板目录；成功后复用目录缓存。
 async function refreshPlugins(change) {
   if (pluginBusy) return;
   pluginBusy = true;
@@ -429,6 +430,7 @@ useTemplate.addEventListener('click', () => {
   prompt.focus();
 });
 
+// 详情抽屉的按钮切换启用状态；引擎每次请求重读配置，无需重启应用。
 toggleTemplate.addEventListener('click', () => {
   const plugin = catalog.find((item) => item.key === selectedTemplate)?.plugin;
   if (plugin) refreshPlugins({ name: plugin.name, enabled: !plugin.enabled });

@@ -43,37 +43,23 @@ final class BlankTemplate implements GameTemplate {
         if (!DOCUMENT.matcher(html).matches()) {
             return ValidationResult.rejected("/html", "请生成完整的 HTML 文档，包括 <!doctype html> 和 <html> 标签。");
         }
-        var gameScripts = new StringBuilder();
-        var issues = offlineIssues(html, gameScripts);
-        GameTuning.validate(level.path("tuning"), gameScripts.toString()).ifPresent(issues::add);
+        var issues = offlineIssues(html);
+        GameTuning.validate(level.path("tuning"), gameScripts(html)).ifPresent(issues::add);
         if (!issues.isEmpty()) return new ValidationResult(false, issues, List.of());
         return new ValidationResult(true, List.of(), List.of());
     }
 
-    private static List<Issue> offlineIssues(String html, StringBuilder gameScripts) {
+    private static List<Issue> offlineIssues(String html) {
         var issues = new ArrayList<Issue>();
         var tokens = HTML_TOKEN.matcher(html);
         while (tokens.find()) {
             String tag = tokens.group(1) == null ? tokens.group(3) : tokens.group(1);
             if (!"script".equalsIgnoreCase(tag) && !"link".equalsIgnoreCase(tag)) continue;
 
-            var attributes = new HashMap<String, String>();
-            var matcher = ATTRIBUTE.matcher(tokens.group(1) == null ? tokens.group(4) : tokens.group(2));
-            while (matcher.find()) {
-                String value = matcher.group(2);
-                if (value == null) value = matcher.group(3);
-                if (value == null) value = matcher.group(4);
-                attributes.putIfAbsent(matcher.group(1).toLowerCase(Locale.ROOT), value == null ? "" : value);
-            }
+            var attributes = attributes(tokens.group(1) == null ? tokens.group(4) : tokens.group(2));
             if (tag.equalsIgnoreCase("script") && attributes.containsKey("src")) {
                 var issue = new Issue("/html", "发现 script src。请将游戏脚本内联到 HTML。");
                 if (!issues.contains(issue)) issues.add(issue);
-            } else if (tag.equalsIgnoreCase("script") && tokens.group(1) != null) {
-                String type = attributes.getOrDefault("type", "").strip().toLowerCase(Locale.ROOT);
-                if (type.isEmpty() || List.of("module", "text/javascript", "application/javascript",
-                        "text/ecmascript", "application/ecmascript").contains(type)) {
-                    gameScripts.append(html, tokens.end(2) + 1, tokens.end()).append('\n');
-                }
             }
             if (tag.equalsIgnoreCase("link") && attributes.containsKey("href")
                     && List.of(attributes.getOrDefault("rel", "").toLowerCase(Locale.ROOT).split("\\s+")).contains("stylesheet")) {
@@ -84,9 +70,39 @@ final class BlankTemplate implements GameTemplate {
         return issues;
     }
 
+    private static String gameScripts(String html) {
+        var scripts = new StringBuilder();
+        var tokens = HTML_TOKEN.matcher(html);
+        while (tokens.find()) {
+            if (tokens.group(1) == null || !"script".equalsIgnoreCase(tokens.group(1))) continue;
+            var attributes = attributes(tokens.group(2));
+            if (attributes.containsKey("src")) continue;
+            String type = attributes.getOrDefault("type", "").strip().toLowerCase(Locale.ROOT);
+            if (type.isEmpty() || List.of("module", "text/javascript", "application/javascript",
+                    "text/ecmascript", "application/ecmascript").contains(type)) {
+                scripts.append(html, tokens.end(2) + 1, tokens.end()).append('\n');
+            }
+        }
+        return scripts.toString();
+    }
+
+    private static HashMap<String, String> attributes(String source) {
+        var attributes = new HashMap<String, String>();
+        var matcher = ATTRIBUTE.matcher(source);
+        while (matcher.find()) {
+            String value = matcher.group(2);
+            if (value == null) value = matcher.group(3);
+            if (value == null) value = matcher.group(4);
+            attributes.putIfAbsent(matcher.group(1).toLowerCase(Locale.ROOT), value == null ? "" : value);
+        }
+        return attributes;
+    }
+
     @Override
     public String render(JsonNode level) {
-        return sandbox(level.path("title").asText(), level.path("html").asText(), GameTuning.bootstrap(level.path("tuning")));
+        String html = level.path("html").asText();
+        JsonNode tuning = GameTuning.filtered(level.path("tuning"), gameScripts(html));
+        return sandbox(level.path("title").asText(), html, GameTuning.bootstrap(tuning));
     }
 
     static String sandbox(String title, String html, String headContent) {

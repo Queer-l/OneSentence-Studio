@@ -128,12 +128,14 @@
       </template>
     </section>
 
+    <!-- 模板管理：内置模板、已启用插件和界面创建的自建模板。 -->
     <section id="page-templates" class="list-page" role="tabpanel" aria-labelledby="tab-templates" hidden>
       <header class="page-heading heading-with-actions">
         <div>
           <h1>模板管理</h1>
           <p>选择模板查看玩法介绍。已启用的插件会出现在生成页。</p>
         </div>
+        <!-- 刷新会重新扫描插件目录；「打开插件目录」用于手动放入或检查 JAR。 -->
         <div class="page-actions">
           <button id="open-template-guide" class="button secondary" type="button" aria-haspopup="dialog" aria-controls="template-guide">模板指南</button>
           <button id="open-template-creator" class="button primary" type="button" aria-haspopup="dialog" aria-controls="template-creator" disabled>创建模板</button>
@@ -166,6 +168,7 @@
             <h3>基础规则、胜负和结算</h3>
             <p></p>
           </div>
+          <!-- 启用/停用只修改 config.json 的 enabledPlugins，不移动 JAR。 -->
           <div class="template-detail-actions">
             <button id="use-template" class="button primary" type="button" disabled>前往使用</button>
             <button id="toggle-template" class="button secondary" type="button" hidden></button>
